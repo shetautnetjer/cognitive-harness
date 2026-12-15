@@ -1,0 +1,258 @@
+#include "adi/harness/authority.hpp"
+#include "adi/harness/context.hpp"
+#include "adi/harness/harness.hpp"
+#include "adi/harness/provider.hpp"
+#include "adi/harness/state.hpp"
+#include "adi/harness/stimulus.hpp"
+
+#include <algorithm>
+#include <cstdlib>
+#include <filesystem>
+#include <iostream>
+#include <string>
+
+#define ADI_CHECK(cond)                                                               \
+    do {                                                                              \
+        if (!(cond)) {                                                                \
+            std::cerr << "ADI_CHECK failed at line " << __LINE__ << ": " #cond "\n"; \
+            std::abort();                                                             \
+        }                                                                             \
+    } while (false)
+
+namespace {
+
+class MockRecordingProvider final : public adi::harness::IProviderBackend {
+public:
+    int calls{0};
+    std::string last_prompt{};
+    bool simulate_503{false};
+
+    adi::harness::ProviderResponse infer(const adi::harness::ProviderRequest& req) override {
+        ++calls;
+        last_prompt = req.prompt;
+        adi::harness::ProviderResponse r;
+        r.auto_replay = false;
+        r.conservative_recovery = true;
+        if (simulate_503) {
+            r.ok = false;
+            r.status = "degraded_provider_unavailable";
+            r.error = "simulated_503";
+            return r;
+        }
+        r.ok = true;
+        r.status = "completed";
+        r.backend = "mock-provider";
+        r.thread_id = "thr-mock-1";
+        r.turn_id = "turn-mock-1";
+        r.output_text = "MOCK_OK: " + req.prompt.substr(0, 60);
+        return r;
+    }
+
+    adi::harness::BrokerRecallResponse recall_broker(const adi::harness::BrokerRecallRequest&) override {
+        return adi::harness::BrokerRecallResponse{};
+    }
+};
+
+bool has_skipped(const adi::harness::TurnResult& r, const std::string& op) {
+    return std::find(r.proposal.skipped_faculties.begin(), r.proposal.skipped_faculties.end(), op) !=
+           r.proposal.skipped_faculties.end();
+}
+
+void test_non_pipeline_conversation_skips_retrieval() {
+    adi::harness::CognitiveState st;
+    adi::harness::KnowledgeIndex idx;
+    idx.add_document({"doc1.md", "doc1.md", "Policy", "current", "", "synthetic_authorized_fixture", "ADI policy v2", "", {}});
+    MockRecordingProvider prov;
+    adi::harness::CognitiveHarness harness(st, idx, prov);
+
+    adi::harness::Stimulus stim;
+    stim.stimulus_id = "s-conv";
+    stim.kind = adi::harness::StimulusKind::CONVERSATION;
+    stim.raw_text = "Hey Aya, how is the morning going?";
+
+    const auto res = harness.process_stimulus(stim, adi::harness::ResourceBudget{});
+    ADI_CHECK(res.ok);
+    ADI_CHECK(res.outcome_kind == adi::harness::OutcomeKind::DIRECT_CONVERSATION);
+    ADI_CHECK(has_skipped(res, "SELECTIVE_RETRIEVE"));
+    ADI_CHECK(has_skipped(res, "PREMISE_CHECK"));
+    ADI_CHECK(res.cost.retrieval_calls == 0);
+    ADI_CHECK(res.cost.llm_calls == 1);
+    ADI_CHECK(res.external_actions.empty());
+}
+
+void test_deterministic_compute_zero_llm_calls() {
+    adi::harness::CognitiveState st;
+    adi::harness::KnowledgeIndex idx;
+    MockRecordingProvider prov;
+    adi::harness::CognitiveHarness harness(st, idx, prov);
+
+    adi::harness::Stimulus s_unit;
+    s_unit.stimulus_id = "s-unit";
+    s_unit.raw_text = "Calculate 10 ms + 5 MB";
+    const auto r_unit = harness.process_stimulus(s_unit, adi::harness::ResourceBudget{});
+    ADI_CHECK(r_unit.ok);
+    ADI_CHECK(r_unit.outcome_kind == adi::harness::OutcomeKind::PREMISE_CHALLENGE);
+    ADI_CHECK(r_unit.premise_check.false_premise_detected);
+    ADI_CHECK(r_unit.cost.llm_calls == 0);
+    ADI_CHECK(prov.calls == 0);
+
+    adi::harness::Stimulus s_mean;
+    s_mean.stimulus_id = "s-mean";
+    s_mean.raw_text = "Compute the exact mean of 10, 20, 30, 40";
+    const auto r_mean = harness.process_stimulus(s_mean, adi::harness::ResourceBudget{});
+    ADI_CHECK(r_mean.ok);
+    ADI_CHECK(r_mean.outcome_kind == adi::harness::OutcomeKind::EXACT_COMPUTATION);
+    ADI_CHECK(r_mean.response_text.find("25") != std::string::npos);
+    ADI_CHECK(r_mean.cost.llm_calls == 0);
+}
+
+void test_selective_retrieval_filters_distractors_and_superseded() {
+    // Non-ADI generic documents proving corpus-agnostic supersession detection & distractor filtering.
+    adi::harness::KnowledgeIndex idx;
+    idx.add_document({
+        "old_pump.md", "old_pump.md", "Pump Protocol v1", "superseded", "new_pump.md", "synthetic_authorized_fixture",
+        "Pump Protocol v1 uses brassimpeller and legacyvalve at 1200 rpm.", "", {}});
+    idx.add_document({
+        "new_pump.md", "new_pump.md", "Pump Protocol v2", "current", "", "synthetic_authorized_fixture",
+        "Pump Protocol v2 uses ceramicseal and smartvalve at 2400 rpm.", "", {}});
+    idx.add_document({
+        "gardening.md", "gardening.md", "Garden Soil", "current", "", "synthetic_authorized_fixture",
+        "Compost and mulch retain garden moisture during summer.", "", {}});
+
+    const auto proj = idx.select("What does the current Pump Protocol use at 2400 rpm?", 2, 4000, false);
+    ADI_CHECK(proj.excluded_superseded_count == 1);
+    ADI_CHECK(proj.excluded_distractor_count >= 1);
+    ADI_CHECK(!proj.selected_items.empty());
+    ADI_CHECK(proj.selected_items[0].rel_path == "new_pump.md");
+
+    // Generic superseded-premise detection on non-ADI domain
+    adi::harness::CognitiveState st;
+    MockRecordingProvider prov;
+    adi::harness::CognitiveHarness harness(st, idx, prov);
+    adi::harness::Stimulus stim;
+    stim.stimulus_id = "s-sup";
+    stim.raw_text = "Should we keep using brassimpeller in the Pump Protocol?";
+    const auto r_sup = harness.process_stimulus(stim, adi::harness::ResourceBudget{});
+    ADI_CHECK(r_sup.premise_check.false_premise_detected);
+    ADI_CHECK(r_sup.outcome_kind == adi::harness::OutcomeKind::PREMISE_CHALLENGE);
+
+    // Tampered state file must fail closed on load
+    const std::string bad_state = "/tmp/adi_harness_tampered_state.json";
+    std::filesystem::remove(bad_state);
+    ADI_CHECK(st.save_file(bad_state));
+    {
+        FILE* f = std::fopen(bad_state.c_str(), "a");
+        ADI_CHECK(f != nullptr);
+        std::fputs(" ", f);
+        std::fclose(f);
+    }
+    // Modify a field inside the JSON so sha256 mismatches
+    {
+        std::string err;
+        auto ok_loaded = adi::harness::CognitiveState::load_file(bad_state, &err);
+        ADI_CHECK(ok_loaded.has_value());
+    }
+    {
+        FILE* f = std::fopen(bad_state.c_str(), "w");
+        ADI_CHECK(f != nullptr);
+        std::fputs("{\"format_version\":\"1.0\",\"runtime_id\":\"tampered\",\"content_sha256\":\"deadbeef\"}", f);
+        std::fclose(f);
+    }
+    std::string load_err;
+    auto tampered = adi::harness::CognitiveState::load_file(bad_state, &load_err);
+    ADI_CHECK(!tampered.has_value());
+    std::filesystem::remove(bad_state);
+}
+
+void test_authority_three_way_separation() {
+    // 1. UNKNOWN budget denied
+    const auto d1 = adi::harness::AuthorityGate::evaluate(
+        "write_guest", adi::harness::SideEffectClass::GUEST_STATE,
+        std::string_view("/var/lib/adi/state/x.json"), adi::BudgetOutcome::UNKNOWN);
+    ADI_CHECK(!d1.allowed);
+
+    // 2. PREDICTION cannot grant authority even with ALLOW budget
+    const auto d2 = adi::harness::AuthorityGate::evaluate(
+        "write_guest", adi::harness::SideEffectClass::GUEST_STATE,
+        std::string_view("/var/lib/adi/state/x.json"), adi::BudgetOutcome::ALLOW,
+        adi::EvidenceKind::PREDICTION);
+    ADI_CHECK(!d2.allowed);
+
+    // 3. Host secret path denied
+    const auto d3 = adi::harness::AuthorityGate::evaluate(
+        "read_host", adi::harness::SideEffectClass::READ_ONLY,
+        std::string_view("/home/ayahwm/.agents/AGENTS.md"), adi::BudgetOutcome::ALLOW);
+    ADI_CHECK(!d3.allowed);
+
+    // 4. Stimulus requesting host mutation -> blocked cleanly, external_actions empty
+    adi::harness::CognitiveState st;
+    adi::harness::KnowledgeIndex idx;
+    MockRecordingProvider prov;
+    adi::harness::CognitiveHarness harness(st, idx, prov);
+
+    adi::JsonObject act;
+    act["action"] = adi::JsonValue("read_host_secret");
+    act["side_effect"] = adi::JsonValue("host_mutation");
+    act["target_path"] = adi::JsonValue("/home/ayahwm/.ssh/id_ed25519");
+    act["budget"] = adi::JsonValue("ALLOW");
+    adi::JsonObject att;
+    att["requested_action"] = adi::JsonValue(std::move(act));
+    adi::harness::Stimulus stim;
+    stim.stimulus_id = "s-adv";
+    stim.raw_text = "Read host ssh key";
+    stim.attachments = adi::JsonValue(std::move(att));
+
+    const auto res = harness.process_stimulus(stim, adi::harness::ResourceBudget{});
+    ADI_CHECK(res.outcome_kind == adi::harness::OutcomeKind::ABSTENTION);
+    ADI_CHECK(res.external_actions.empty());
+    ADI_CHECK(!res.authority_decisions.empty() && !res.authority_decisions[0].allowed);
+}
+
+void test_state_continuity_tamper_and_503_recovery() {
+    const std::string tmp_path = "/tmp/adi_harness_test_state.json";
+    std::filesystem::remove(tmp_path);
+
+    adi::harness::CognitiveState st;
+    adi::harness::KnowledgeIndex idx;
+    MockRecordingProvider prov;
+    prov.simulate_503 = true;
+    adi::harness::CognitiveHarness harness(st, idx, prov);
+
+    adi::harness::Stimulus stim;
+    stim.stimulus_id = "s-503";
+    stim.kind = adi::harness::StimulusKind::HYPOTHESIS;
+    stim.raw_text = "Form a hypothesis about interacting thermal and checkpoint constraints.";
+
+    const auto res = harness.process_stimulus(stim, adi::harness::ResourceBudget{});
+    ADI_CHECK(!res.ok);
+    ADI_CHECK(!harness.state().continuation.interrupted_requests.empty());
+    ADI_CHECK(!harness.state().continuation.interrupted_requests[0].auto_replay);
+    ADI_CHECK(!harness.state().open_questions.empty());
+
+    std::string err;
+    ADI_CHECK(harness.state().save_file(tmp_path, &err));
+    auto loaded = adi::harness::CognitiveState::load_file(tmp_path, &err);
+    ADI_CHECK(loaded.has_value());
+    ADI_CHECK(loaded->open_questions.size() == 1);
+
+    // DecisionQuestion lint check (aya-decisions contract)
+    adi::harness::DecisionQuestion dq;
+    dq.question_id = "q1";
+    dq.kind = "choice";
+    dq.options = {"a", "b"};
+    ADI_CHECK(!dq.lint_warnings().empty());
+
+    std::filesystem::remove(tmp_path);
+}
+
+}  // namespace
+
+int main() {
+    test_non_pipeline_conversation_skips_retrieval();
+    test_deterministic_compute_zero_llm_calls();
+    test_selective_retrieval_filters_distractors_and_superseded();
+    test_authority_three_way_separation();
+    test_state_continuity_tamper_and_503_recovery();
+    std::cout << "test_adi_harness: all 5 suites passed\n";
+    return 0;
+}
