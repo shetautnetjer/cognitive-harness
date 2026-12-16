@@ -173,8 +173,12 @@ int main(int argc, char** argv) {
         std::string state_file;
         std::string provider_mode = "none";
         std::string broker_script = "/home/ayahwm/Work/OS/ADI/host/adi_broker.py";
+        std::string advisory_broker;
+        std::string alloc_mode_str = "intent";
         std::uint64_t max_llm = 1;
         std::uint64_t max_chars = 6000;
+        std::uint64_t max_cycles = 2;
+        std::uint64_t initial_max_docs = 0;
         for (int i = 2; i + 1 < argc; ++i) {
             std::string_view a(argv[i]);
             if (a == "--input") input_json = argv[++i];
@@ -182,6 +186,8 @@ int main(int argc, char** argv) {
             else if (a == "--state-file") state_file = argv[++i];
             else if (a == "--provider") provider_mode = argv[++i];
             else if (a == "--broker-script") broker_script = argv[++i];
+            else if (a == "--advisory-broker") advisory_broker = argv[++i];
+            else if (a == "--alloc-mode") alloc_mode_str = argv[++i];
             else if (a == "--max-llm-calls") {
                 try {
                     max_llm = std::stoull(argv[++i]);
@@ -194,7 +200,23 @@ int main(int argc, char** argv) {
                 } catch (const std::exception&) {
                     return emit_error("turn", "invalid --max-context-chars");
                 }
+            } else if (a == "--max-cycles") {
+                try {
+                    max_cycles = std::stoull(argv[++i]);
+                } catch (const std::exception&) {
+                    return emit_error("turn", "invalid --max-cycles");
+                }
+            } else if (a == "--initial-max-docs") {
+                try {
+                    initial_max_docs = std::stoull(argv[++i]);
+                } catch (const std::exception&) {
+                    return emit_error("turn", "invalid --initial-max-docs");
+                }
             }
+        }
+        if (alloc_mode_str != "lexical" && alloc_mode_str != "intent" &&
+            alloc_mode_str != "advisory" && alloc_mode_str != "recurrent") {
+            return emit_error("turn", "invalid --alloc-mode");
         }
         if (input_json.empty()) input_json = read_stdin_all();
         std::string err;
@@ -229,10 +251,21 @@ int main(int argc, char** argv) {
             provider = std::make_unique<adi::harness::NullProvider>();
         }
 
+        std::unique_ptr<adi::harness::IProviderBackend> adv_provider;
+        if (!advisory_broker.empty()) {
+            adv_provider = std::make_unique<adi::harness::BrokerCommandProvider>(advisory_broker);
+        }
+
         adi::harness::CognitiveHarness harness(std::move(state), std::move(index), *provider);
+        if (adv_provider) {
+            harness.set_advisory_provider(adv_provider.get());
+        }
         adi::harness::ResourceBudget budget;
         budget.max_llm_calls = max_llm;
         budget.max_context_chars = max_chars;
+        budget.alloc_mode = adi::harness::parse_alloc_mode(alloc_mode_str);
+        budget.max_cycles = max_cycles;
+        budget.initial_max_docs = initial_max_docs;
         const auto turn_res = harness.process_stimulus(*stim, budget);
 
         if (!state_file.empty()) {

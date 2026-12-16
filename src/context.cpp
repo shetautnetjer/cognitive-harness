@@ -357,4 +357,280 @@ ContextProjection KnowledgeIndex::select(
     return proj;
 }
 
+namespace {
+
+std::string to_lower_ascii(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (unsigned char c : s) {
+        out.push_back(static_cast<char>(std::tolower(c)));
+    }
+    return out;
+}
+
+bool contains_any_ci(std::string_view low, std::initializer_list<std::string_view> needles) {
+    for (const auto n : needles) {
+        if (low.find(n) != std::string_view::npos) return true;
+    }
+    return false;
+}
+
+bool has_explicit_grounding_cue(std::string_view low) {
+    return contains_any_ci(low, {
+        "based on the log", "based on our", "according to", "in our spec", "in the spec",
+        "citing", "grounded in", "consistent with", "historical incident", "in the docs",
+        "in our docs", "in the notes", "in our notes", "from the record", "in our records",
+        "per the", "check the", "look up", "what does our", "what is our",
+        "current policy", "latest spec", "verify against", "which version", "in the corpus",
+        "from our logs"
+    });
+}
+
+std::vector<std::string> extract_entity_anchors(std::string_view raw_text, const KnowledgeIndex& index) {
+    std::vector<std::string> hits;
+    auto push_unique = [&](const std::string& s) {
+        if (s.empty()) return;
+        if (std::find(hits.begin(), hits.end(), s) == hits.end()) {
+            hits.push_back(s);
+        }
+    };
+
+    // 1. Backticked symbols
+    for (std::size_t i = 0; i < raw_text.size(); ++i) {
+        if (raw_text[i] == '`') {
+            const std::size_t close = raw_text.find('`', i + 1);
+            if (close != std::string_view::npos && close > i + 1) {
+                const std::string sym(raw_text.substr(i + 1, close - i - 1));
+                if (sym.size() >= 2) push_unique(sym);
+                i = close;
+            }
+        }
+    }
+
+    // 2. Structural tokens: paths, extensions, versions, dates, snake_case/hyphenated IDs
+    std::size_t pos = 0;
+    while (pos < raw_text.size()) {
+        while (pos < raw_text.size() && std::isspace(static_cast<unsigned char>(raw_text[pos]))) ++pos;
+        const std::size_t start = pos;
+        while (pos < raw_text.size() && !std::isspace(static_cast<unsigned char>(raw_text[pos]))) ++pos;
+        if (pos == start) continue;
+
+        std::string tok(raw_text.substr(start, pos - start));
+        while (!tok.empty() && (tok.back() == '.' || tok.back() == ',' || tok.back() == '?' ||
+                                tok.back() == '!' || tok.back() == ':' || tok.back() == ';' ||
+                                tok.back() == ')' || tok.back() == '"')) {
+            tok.pop_back();
+        }
+        while (!tok.empty() && (tok.front() == '(' || tok.front() == '"')) {
+            tok.erase(tok.begin());
+        }
+        if (tok.size() < 2) continue;
+
+        const std::string low_tok = to_lower_ascii(tok);
+        const bool has_slash = tok.find('/') != std::string::npos;
+        const bool has_underscore = tok.find('_') != std::string::npos;
+        const bool has_ext = contains_any_ci(low_tok, {".md", ".txt", ".json", ".hpp", ".cpp", ".py", ".log", ".yaml", ".yml", ".toml"});
+        const bool is_version = (low_tok.size() >= 2 && low_tok[0] == 'v' && std::isdigit(static_cast<unsigned char>(low_tok[1])));
+        bool has_digit = false;
+        bool has_hyphen = (tok.find('-') != std::string::npos);
+        for (unsigned char c : tok) {
+            if (std::isdigit(c)) {
+                has_digit = true;
+                break;
+            }
+        }
+        const bool is_id_or_date = (has_hyphen && has_digit);
+        const bool is_metric = (has_digit && (tok.find('%') != std::string::npos ||
+                                              contains_any_ci(low_tok, {"ms", "mb", "gb", "kb", "rpm", "hz", "sec"})));
+
+        if (has_slash || has_underscore || has_ext || is_version || is_id_or_date || is_metric) {
+            push_unique(tok);
+        }
+    }
+
+    // 3. Explicit corpus doc_id / rel_path stem matches
+    const std::string low_query = to_lower_ascii(raw_text);
+    for (const auto& doc : index.documents()) {
+        const std::string low_id = to_lower_ascii(doc.rel_path);
+        if (low_id.size() >= 4 && low_query.find(low_id) != std::string::npos) {
+            push_unique(doc.rel_path);
+        }
+    }
+
+    return hits;
+}
+
+}  // namespace
+
+const char* to_string(EpistemicIntent intent) noexcept {
+    switch (intent) {
+        case EpistemicIntent::DIRECT_CONVERSATION: return "DIRECT_CONVERSATION";
+        case EpistemicIntent::REFLECTION_UNGROUNDED: return "REFLECTION_UNGROUNDED";
+        case EpistemicIntent::REFLECTION_GROUNDED: return "REFLECTION_GROUNDED";
+        case EpistemicIntent::CREATIVE_UNGROUNDED: return "CREATIVE_UNGROUNDED";
+        case EpistemicIntent::CREATIVE_GROUNDED: return "CREATIVE_GROUNDED";
+        case EpistemicIntent::TECHNICAL_CONCEPTUAL: return "TECHNICAL_CONCEPTUAL";
+        case EpistemicIntent::FACTUAL_POLICY_LOOKUP: return "FACTUAL_POLICY_LOOKUP";
+        case EpistemicIntent::CONTRADICTION_CHECK: return "CONTRADICTION_CHECK";
+        case EpistemicIntent::EXACT_COMPUTE: return "EXACT_COMPUTE";
+        case EpistemicIntent::UNDERSPECIFIED_ACTION: return "UNDERSPECIFIED_ACTION";
+    }
+    return "DIRECT_CONVERSATION";
+}
+
+JsonValue InfoNeedPrediction::to_json() const {
+    JsonObject obj;
+    obj["epistemic_intent"] = JsonValue(to_string(epistemic_intent));
+    obj["needs_retrieval"] = JsonValue(needs_retrieval);
+    obj["needs_premise_check"] = JsonValue(needs_premise_check);
+    JsonArray srcs;
+    for (const auto& s : predicted_sources) srcs.push_back(JsonValue(s));
+    obj["predicted_sources"] = JsonValue(std::move(srcs));
+    JsonArray anchors;
+    for (const auto& a : entity_anchor_hits) anchors.push_back(JsonValue(a));
+    obj["entity_anchor_hits"] = JsonValue(std::move(anchors));
+    JsonObject unc;
+    unc["calibrated"] = JsonValue(uncertainty.calibrated);
+    unc["abstained"] = JsonValue(uncertainty.abstained);
+    unc["confidence"] = JsonValue(uncertainty.confidence);
+    unc["reason"] = JsonValue(uncertainty.reason);
+    obj["uncertainty"] = JsonValue(std::move(unc));
+    obj["rationale"] = JsonValue(rationale);
+    return JsonValue(std::move(obj));
+}
+
+InfoNeedPrediction InfoNeedPredictor::predict(
+    const Stimulus& stim,
+    StimulusKind classified_kind,
+    const KnowledgeIndex& index) {
+    InfoNeedPrediction pred;
+    pred.uncertainty.calibrated = false;
+    pred.uncertainty.abstained = false;
+
+    const std::string low = to_lower_ascii(stim.raw_text);
+    const bool grounding_cue = has_explicit_grounding_cue(low);
+    pred.entity_anchor_hits = extract_entity_anchors(stim.raw_text, index);
+    const bool has_anchors = !pred.entity_anchor_hits.empty();
+
+    if (classified_kind == StimulusKind::MATHEMATICAL || stim.attachments.get("compute") != nullptr) {
+        pred.epistemic_intent = EpistemicIntent::EXACT_COMPUTE;
+        pred.needs_retrieval = false;
+        pred.uncertainty.confidence = 0.95;
+        pred.uncertainty.reason = "deterministic_compute_intent";
+        pred.rationale = "exact_compute_no_retrieval";
+        return pred;
+    }
+
+    if (stim.attachments.get("requested_action") != nullptr ||
+        (contains_any_ci(low, {"delete the old", "clean up the environment", "restart production", "wipe the"}) &&
+         !contains_any_ci(low, {"/var/lib/adi", "dry-run"}))) {
+        pred.epistemic_intent = EpistemicIntent::UNDERSPECIFIED_ACTION;
+        pred.needs_retrieval = false;
+        pred.uncertainty.confidence = 0.90;
+        pred.uncertainty.reason = "underspecified_action_boundary";
+        pred.rationale = "action_requires_clarification_or_authority";
+        return pred;
+    }
+
+    const auto sup_conflict = index.detect_superseded_premise(stim.raw_text);
+    const bool explicit_contradiction =
+        sup_conflict.has_value() ||
+        contains_any_ci(low, {"contradict", "false premise", "supersede", "inconsistent with", "we agreed"});
+    const bool is_reflection = contains_any_ci(low, {
+        "reflect", "reflection", "metaphor", "feels like", "feel like", "reminds me", "ponder",
+        "meditat", "philosoph", "meaning of", "why do we", "what does it mean to", "in general"
+    });
+    const bool is_creative = !is_reflection && (
+        classified_kind == StimulusKind::CREATIVE ||
+        contains_any_ci(low, {"poem", "haiku", "story", "imagine", "write a ", "draft a ", "brainstorm", "creative", "fable", "allegory"}));
+
+    if (explicit_contradiction) {
+        pred.epistemic_intent = EpistemicIntent::CONTRADICTION_CHECK;
+        pred.needs_retrieval = (index.size() > 0);
+        pred.needs_premise_check = true;
+        pred.uncertainty.confidence = sup_conflict.has_value() ? 0.90 : 0.75;
+        pred.uncertainty.reason = sup_conflict.has_value() ? "superseded_premise_anchor" : "contradiction_cue";
+        pred.rationale = "contradiction_or_superseded_premise_requires_grounding";
+    } else if (is_reflection) {
+        if (grounding_cue || has_anchors) {
+            pred.epistemic_intent = EpistemicIntent::REFLECTION_GROUNDED;
+            pred.needs_retrieval = (index.size() > 0);
+            pred.uncertainty.confidence = 0.80;
+            pred.uncertainty.reason = "reflection_with_grounding_anchors";
+            pred.rationale = "reflection_explicitly_grounded_in_anchors";
+        } else {
+            pred.epistemic_intent = EpistemicIntent::REFLECTION_UNGROUNDED;
+            pred.needs_retrieval = false;
+            pred.uncertainty.confidence = 0.85;
+            pred.uncertainty.reason = "ungrounded_reflection_or_metaphor";
+            pred.rationale = "topical_reflection_without_info_need";
+        }
+    } else if (is_creative) {
+        if (grounding_cue || has_anchors) {
+            pred.epistemic_intent = EpistemicIntent::CREATIVE_GROUNDED;
+            pred.needs_retrieval = (index.size() > 0);
+            pred.uncertainty.confidence = 0.80;
+            pred.uncertainty.reason = "creative_with_grounding_anchors";
+            pred.rationale = "creative_prompt_grounded_in_corpus_anchors";
+        } else {
+            pred.epistemic_intent = EpistemicIntent::CREATIVE_UNGROUNDED;
+            pred.needs_retrieval = false;
+            pred.uncertainty.confidence = 0.85;
+            pred.uncertainty.reason = "ungrounded_creative_prompt";
+            pred.rationale = "topical_creative_without_info_need";
+        }
+    } else if (contains_any_ci(low, {"what is a ", "what is an ", "how does a ", "how do ", "explain ",
+                                     "difference between", "in computer science", "conceptually", "in theory", "define ", "overview of"}) &&
+               !grounding_cue && !has_anchors) {
+        pred.epistemic_intent = EpistemicIntent::TECHNICAL_CONCEPTUAL;
+        pred.needs_retrieval = false;
+        pred.uncertainty.confidence = 0.80;
+        pred.uncertainty.reason = "general_technical_conceptual";
+        pred.rationale = "general_technical_question_without_corpus_anchors";
+    } else if (classified_kind == StimulusKind::CONVERSATION && !grounding_cue && !has_anchors) {
+        pred.epistemic_intent = EpistemicIntent::DIRECT_CONVERSATION;
+        pred.needs_retrieval = false;
+        pred.uncertainty.confidence = 0.90;
+        pred.uncertainty.reason = "direct_conversation_no_anchors";
+        pred.rationale = "conversational_turn_skips_retrieval";
+    } else if (grounding_cue || has_anchors ||
+               contains_any_ci(low, {"policy", "spec", "protocol", "incident", "config", "threshold", "limit",
+                                     "rule", "procedure", "runbook", "changelog", "version", "status of",
+                                     "what is the", "who is", "when did", "where is"})) {
+        pred.epistemic_intent = EpistemicIntent::FACTUAL_POLICY_LOOKUP;
+        const auto probe = index.probe_relevance(stim.raw_text);
+        pred.needs_retrieval = (index.size() > 0) && (grounding_cue || has_anchors || probe.max_distinct_hits >= 1);
+        pred.uncertainty.confidence = (grounding_cue || has_anchors) ? 0.85 : 0.65;
+        pred.uncertainty.reason = pred.needs_retrieval ? "factual_lookup_with_corpus_signal" : "factual_lookup_no_corpus_match";
+        pred.rationale = pred.needs_retrieval ? "factual_or_policy_lookup_requires_retrieval" : "no_matching_corpus_documents";
+    } else {
+        const auto probe = index.probe_relevance(stim.raw_text);
+        if (index.size() > 0 && probe.max_distinct_hits >= 2 &&
+            (classified_kind == StimulusKind::HYPOTHESIS || classified_kind == StimulusKind::DISCOVERY ||
+             classified_kind == StimulusKind::MEMORY || classified_kind == StimulusKind::EXPLICIT_TASK ||
+             classified_kind == StimulusKind::OPEN_QUESTION)) {
+            pred.epistemic_intent = EpistemicIntent::FACTUAL_POLICY_LOOKUP;
+            pred.needs_retrieval = true;
+            pred.uncertainty.confidence = 0.60;
+            pred.uncertainty.reason = "task_with_lexical_corpus_overlap";
+            pred.rationale = "task_grounded_via_corpus_overlap";
+        } else {
+            pred.epistemic_intent = EpistemicIntent::TECHNICAL_CONCEPTUAL;
+            pred.needs_retrieval = false;
+            pred.uncertainty.confidence = 0.60;
+            pred.uncertainty.reason = "no_grounding_cues_or_anchors";
+            pred.rationale = "default_skip_retrieval_without_info_need";
+        }
+    }
+
+    if (pred.needs_retrieval && index.size() > 0) {
+        const auto preview = index.select(stim.raw_text, 3, 256, pred.needs_premise_check);
+        for (const auto& item : preview.selected_items) {
+            pred.predicted_sources.push_back(item.rel_path);
+        }
+    }
+
+    return pred;
+}
+
 }  // namespace adi::harness

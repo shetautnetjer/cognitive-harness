@@ -351,4 +351,132 @@ BrokerRecallResponse BrokerCommandProvider::recall_broker(const BrokerRecallRequ
     return resp;
 }
 
+JsonValue AdvisoryDecision::to_json() const {
+    JsonObject obj;
+    obj["answer"] = answer.to_json();
+    JsonArray lw;
+    for (const auto& w : lint_warnings) lw.push_back(JsonValue(w));
+    obj["lint_warnings"] = JsonValue(std::move(lw));
+    obj["error"] = JsonValue(error);
+    obj["elapsed_ms"] = JsonValue(elapsed_ms);
+    obj["authority_override_attempted"] = JsonValue(authority_override_attempted);
+    return JsonValue(std::move(obj));
+}
+
+AdvisoryDecision BrokerCommandProvider::advise(const DecisionQuestion& req) {
+    namespace fs = std::filesystem;
+    const auto t0 = std::chrono::steady_clock::now();
+    AdvisoryDecision dec;
+    dec.answer.question_id = req.question_id;
+    dec.answer.status = "not_run";
+    dec.lint_warnings = req.lint_warnings();
+
+    if (!dec.lint_warnings.empty()) {
+        dec.error = "decision_question_lint_failed";
+        dec.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        return dec;
+    }
+
+    std::error_code ec;
+    const fs::path tmp_dir = fs::temp_directory_path(ec) / ("adi_harness_advise_" + std::to_string(::getpid()));
+    fs::create_directories(tmp_dir, ec);
+    const fs::path req_path = tmp_dir / "advise_req.json";
+    const fs::path resp_path = tmp_dir / "advise_resp.json";
+
+    if (!write_text(req_path, req.to_json().dump(false))) {
+        fs::remove_all(tmp_dir, ec);
+        dec.error = "temp_advise_req_write_failed";
+        dec.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        return dec;
+    }
+
+    const pid_t pid = ::fork();
+    if (pid == 0) {
+        const int devnull = ::open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+            ::dup2(devnull, STDOUT_FILENO);
+            ::close(devnull);
+        }
+        const char* argv[] = {
+            "python3",
+            broker_script_.c_str(),
+            "advisory-decide",
+            req_path.c_str(),
+            resp_path.c_str(),
+            nullptr,
+        };
+        ::execvp("python3", const_cast<char* const*>(argv));
+        ::_exit(127);
+    }
+
+    int status_code = 0;
+    bool timed_out = false;
+    if (pid > 0) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(10000);
+        while (true) {
+            const pid_t w = ::waitpid(pid, &status_code, WNOHANG);
+            if (w == pid || w < 0) break;
+            if (std::chrono::steady_clock::now() >= deadline) {
+                ::kill(pid, SIGKILL);
+                ::waitpid(pid, &status_code, 0);
+                timed_out = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        }
+    } else {
+        fs::remove_all(tmp_dir, ec);
+        dec.error = "fork_failed";
+        dec.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        return dec;
+    }
+
+    if (timed_out) {
+        fs::remove_all(tmp_dir, ec);
+        dec.answer.status = "not_run";
+        dec.error = "advisory_broker_timeout";
+        dec.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        return dec;
+    }
+
+    if (fs::exists(resp_path, ec)) {
+        auto parsed = JsonValue::parse(read_text(resp_path));
+        if (parsed && parsed->is_object()) {
+            const std::string st = parsed->get_string("status", "not_run");
+            if (st == "answered") {
+                const std::string opt = parsed->get_string("selected_option", "");
+                bool valid_opt = (req.kind != "choice");
+                for (const auto& allowed_opt : req.options) {
+                    if (allowed_opt == opt) {
+                        valid_opt = true;
+                        break;
+                    }
+                }
+                if (valid_opt) {
+                    dec.answer.status = "answered";
+                    dec.answer.selected_option = opt;
+                    dec.answer.probability = parsed->get_double("probability", 0.0);
+                    dec.answer.probability_source = parsed->get_string("probability_source", "model");
+                } else {
+                    dec.answer.status = "not_run";
+                    dec.error = "advisory_invalid_option";
+                }
+            } else {
+                dec.answer.status = "not_run";
+                dec.error = parsed->get_string("error", "advisory_not_answered");
+            }
+        } else {
+            dec.answer.status = "not_run";
+            dec.error = "invalid_advisory_response_json";
+        }
+    } else {
+        dec.answer.status = "not_run";
+        dec.error = "advisory_broker_unavailable";
+    }
+
+    fs::remove_all(tmp_dir, ec);
+    dec.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    return dec;
+}
+
 }  // namespace adi::harness

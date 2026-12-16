@@ -82,11 +82,24 @@ struct DecisionAnswer {
     [[nodiscard]] JsonValue to_json() const;
 };
 
+enum class AllocMode : std::uint8_t {
+    LEXICAL = 0,
+    INTENT = 1,
+    ADVISORY = 2,
+    RECURRENT = 3,
+};
+
+[[nodiscard]] const char* to_string(AllocMode mode) noexcept;
+[[nodiscard]] AllocMode parse_alloc_mode(std::string_view s) noexcept;
+
 struct ResourceBudget {
     std::uint64_t max_llm_calls{1};
     std::uint64_t max_retrieval_docs{4};
     std::uint64_t max_context_chars{6000};
     std::uint64_t timeout_ms{60000};
+    AllocMode alloc_mode{AllocMode::INTENT};
+    std::uint64_t max_cycles{2};
+    std::uint64_t initial_max_docs{0};
 
     [[nodiscard]] JsonValue to_json() const;
     [[nodiscard]] static ResourceBudget from_json(const JsonValue& val);

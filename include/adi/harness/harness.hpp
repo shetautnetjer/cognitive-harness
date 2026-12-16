@@ -72,18 +72,85 @@ struct CognitiveProposal {
     [[nodiscard]] JsonValue to_json() const;
 };
 
+enum class StopReason : std::uint8_t {
+    NONE = 0,
+    SUFFICIENT = 1,
+    SUFFICIENT_AFTER_FEEDBACK = 2,
+    NO_NEW_EVIDENCE = 3,
+    BUDGET_EXHAUSTED = 4,
+    PROVIDER_UNAVAILABLE = 5,
+    DETERMINISTIC_RESOLVED = 6,
+};
+
+[[nodiscard]] const char* to_string(StopReason reason) noexcept;
+
+struct EpisodeNode {
+    std::string node_id{};
+    std::string kind{};
+    std::uint64_t cycle{1};
+    std::string status{"executed"};
+    std::string detail{};
+
+    [[nodiscard]] JsonValue to_json() const;
+};
+
+struct EpisodeEdge {
+    std::string from_node{};
+    std::string to_node{};
+    std::string relation{};
+    std::uint64_t cycle{1};
+
+    [[nodiscard]] JsonValue to_json() const;
+};
+
+struct EpisodeGraphIR {
+    std::vector<EpisodeNode> nodes{};
+    std::vector<EpisodeEdge> edges{};
+    std::uint64_t cycles_executed{0};
+    std::uint64_t max_cycles{1};
+    StopReason stop_reason{StopReason::NONE};
+
+    [[nodiscard]] JsonValue to_json() const;
+};
+
+struct DeliberativeFeedback {
+    std::uint64_t cycle{1};
+    std::string directive{};
+    std::string query{};
+    bool include_superseded{false};
+    std::size_t new_docs_added{0};
+    std::string detail{};
+
+    [[nodiscard]] JsonValue to_json() const;
+};
+
+struct CandidateLesson {
+    std::string lesson_id{};
+    std::string summary{};
+    std::vector<std::string> evidence_refs{};
+    bool auto_apply{false};
+    bool auto_promote{false};
+
+    [[nodiscard]] JsonValue to_json() const;
+};
+
 struct TurnResult {
     bool ok{true};
     OutcomeKind outcome_kind{OutcomeKind::NO_OP};
     std::string response_text{};
     Uncertainty uncertainty{};
     CognitiveProposal proposal{};
+    InfoNeedPrediction info_need_prediction{};
+    AdvisoryDecision advisory_decision{};
     ContextProjection context_projection{};
     PremiseCheckResult premise_check{};
     std::vector<IntellectualQuestion> generated_questions{};
     std::vector<PolicyDecision> authority_decisions{};
     std::vector<JsonValue> external_actions{};
     TurnTrace trace{};
+    EpisodeGraphIR graph_ir{};
+    std::vector<DeliberativeFeedback> feedback_events{};
+    std::vector<CandidateLesson> candidate_lessons{};
     CostAccounting cost{};
     std::string error{};
 
@@ -97,6 +164,10 @@ public:
         KnowledgeIndex index,
         IProviderBackend& provider);
 
+    void set_advisory_provider(IProviderBackend* advisory_provider) noexcept {
+        advisory_provider_ = advisory_provider;
+    }
+
     [[nodiscard]] TurnResult process_stimulus(const Stimulus& stim, const ResourceBudget& budget);
     [[nodiscard]] const CognitiveState& state() const noexcept { return state_; }
     [[nodiscard]] CognitiveState& mutable_state() noexcept { return state_; }
@@ -106,6 +177,7 @@ private:
     CognitiveState state_;
     KnowledgeIndex index_;
     IProviderBackend& provider_;
+    IProviderBackend* advisory_provider_{nullptr};
 };
 
 }  // namespace adi::harness

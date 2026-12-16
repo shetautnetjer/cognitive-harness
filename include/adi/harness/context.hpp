@@ -1,9 +1,11 @@
 #pragma once
 
+#include "adi/harness/stimulus.hpp"
 #include "adi/json.hpp"
 #include "adi/types.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -81,6 +83,42 @@ public:
 private:
     std::vector<KnowledgeDocument> docs_{};
     bool provenance_verified_{false};
+};
+
+enum class EpistemicIntent : std::uint8_t {
+    DIRECT_CONVERSATION = 0,
+    REFLECTION_UNGROUNDED = 1,
+    REFLECTION_GROUNDED = 2,
+    CREATIVE_UNGROUNDED = 3,
+    CREATIVE_GROUNDED = 4,
+    TECHNICAL_CONCEPTUAL = 5,
+    FACTUAL_POLICY_LOOKUP = 6,
+    CONTRADICTION_CHECK = 7,
+    EXACT_COMPUTE = 8,
+    UNDERSPECIFIED_ACTION = 9,
+};
+
+[[nodiscard]] const char* to_string(EpistemicIntent intent) noexcept;
+
+struct InfoNeedPrediction {
+    EpistemicIntent epistemic_intent{EpistemicIntent::DIRECT_CONVERSATION};
+    bool needs_retrieval{false};
+    bool needs_premise_check{false};
+    std::vector<std::string> predicted_sources{};
+    std::vector<std::string> entity_anchor_hits{};
+    Uncertainty uncertainty{};
+    std::string rationale{};
+
+    [[nodiscard]] JsonValue to_json() const;
+};
+
+class InfoNeedPredictor {
+public:
+    // Corpus-agnostic System 0 predictor distinguishing topical mention from concrete information need.
+    [[nodiscard]] static InfoNeedPrediction predict(
+        const Stimulus& stim,
+        StimulusKind classified_kind,
+        const KnowledgeIndex& index);
 };
 
 }  // namespace adi::harness

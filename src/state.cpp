@@ -183,12 +183,32 @@ JsonValue DecisionAnswer::to_json() const {
     return JsonValue(std::move(obj));
 }
 
+const char* to_string(AllocMode mode) noexcept {
+    switch (mode) {
+        case AllocMode::LEXICAL: return "lexical";
+        case AllocMode::INTENT: return "intent";
+        case AllocMode::ADVISORY: return "advisory";
+        case AllocMode::RECURRENT: return "recurrent";
+    }
+    return "intent";
+}
+
+AllocMode parse_alloc_mode(std::string_view s) noexcept {
+    if (s == "lexical") return AllocMode::LEXICAL;
+    if (s == "advisory") return AllocMode::ADVISORY;
+    if (s == "recurrent") return AllocMode::RECURRENT;
+    return AllocMode::INTENT;
+}
+
 JsonValue ResourceBudget::to_json() const {
     JsonObject obj;
     obj["max_llm_calls"] = JsonValue(max_llm_calls);
     obj["max_retrieval_docs"] = JsonValue(max_retrieval_docs);
     obj["max_context_chars"] = JsonValue(max_context_chars);
     obj["timeout_ms"] = JsonValue(timeout_ms);
+    obj["alloc_mode"] = JsonValue(to_string(alloc_mode));
+    obj["max_cycles"] = JsonValue(max_cycles);
+    obj["initial_max_docs"] = JsonValue(initial_max_docs);
     return JsonValue(std::move(obj));
 }
 
@@ -199,6 +219,9 @@ ResourceBudget ResourceBudget::from_json(const JsonValue& val) {
     b.max_retrieval_docs = static_cast<std::uint64_t>(std::max<std::int64_t>(0, val.get_int("max_retrieval_docs", 4)));
     b.max_context_chars = static_cast<std::uint64_t>(std::max<std::int64_t>(0, val.get_int("max_context_chars", 6000)));
     b.timeout_ms = static_cast<std::uint64_t>(std::max<std::int64_t>(1000, val.get_int("timeout_ms", 60000)));
+    b.alloc_mode = parse_alloc_mode(val.get_string("alloc_mode", "intent"));
+    b.max_cycles = static_cast<std::uint64_t>(std::max<std::int64_t>(1, val.get_int("max_cycles", 2)));
+    b.initial_max_docs = static_cast<std::uint64_t>(std::max<std::int64_t>(0, val.get_int("initial_max_docs", 0)));
     return b;
 }
 

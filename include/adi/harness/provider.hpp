@@ -1,5 +1,6 @@
 #pragma once
 
+#include "adi/harness/state.hpp"
 #include "adi/json.hpp"
 #include "adi/types.hpp"
 
@@ -51,11 +52,28 @@ struct BrokerRecallResponse {
     std::vector<JsonValue> hits{};
 };
 
+struct AdvisoryDecision {
+    DecisionAnswer answer{};
+    std::vector<std::string> lint_warnings{};
+    std::string error{};
+    double elapsed_ms{0.0};
+    bool authority_override_attempted{false};
+
+    [[nodiscard]] JsonValue to_json() const;
+};
+
 class IProviderBackend {
 public:
     virtual ~IProviderBackend() = default;
     [[nodiscard]] virtual ProviderResponse infer(const ProviderRequest& req) = 0;
     [[nodiscard]] virtual BrokerRecallResponse recall_broker(const BrokerRecallRequest& req) = 0;
+    [[nodiscard]] virtual AdvisoryDecision advise(const DecisionQuestion& req) {
+        AdvisoryDecision dec;
+        dec.answer.question_id = req.question_id;
+        dec.answer.status = "not_run";
+        dec.lint_warnings = req.lint_warnings();
+        return dec;
+    }
 };
 
 // Offline provider that never fabricates completions.
@@ -84,6 +102,7 @@ public:
 
     [[nodiscard]] ProviderResponse infer(const ProviderRequest& req) override;
     [[nodiscard]] BrokerRecallResponse recall_broker(const BrokerRecallRequest& req) override;
+    [[nodiscard]] AdvisoryDecision advise(const DecisionQuestion& req) override;
 
 private:
     std::string broker_script_;
