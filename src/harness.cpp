@@ -976,9 +976,12 @@ TurnResult CognitiveHarness::process_stimulus(const Stimulus& stim, const Resour
                 "g_llm1", "g_fb1", "requests_evidence", 1});
 
             if (added == 0) {
-                result.graph_ir.stop_reason = StopReason::NO_NEW_EVIDENCE;
+                result.outcome_kind = OutcomeKind::ABSTENTION;
+                result.proposal.outcome_kind = OutcomeKind::ABSTENTION;
+                result.uncertainty.abstained = true;
                 result.uncertainty.reason = "no_new_evidence";
-                result.response_text = "Stopped after Cycle 1: no new evidence found for query '" + fb_dir->query + "'.";
+                result.graph_ir.stop_reason = StopReason::NO_NEW_EVIDENCE;
+                result.response_text = "ABSTAIN (insufficient evidence): no new evidence found for query '" + fb_dir->query + "'.";
                 state_.continuation.completed_turns.push_back(TurnSummary{
                     stim.stimulus_id,
                     to_string(result.outcome_kind),

@@ -550,6 +550,10 @@ void test_recurrent_mode_cycles_and_graph_ir() {
         ADI_CHECK(res.cost.llm_calls == 1);
         ADI_CHECK(res.graph_ir.cycles_executed == 1);
         ADI_CHECK(res.graph_ir.stop_reason == adi::harness::StopReason::NO_NEW_EVIDENCE);
+        ADI_CHECK(res.outcome_kind == adi::harness::OutcomeKind::ABSTENTION);
+        ADI_CHECK(res.uncertainty.abstained);
+        ADI_CHECK(res.uncertainty.reason == "no_new_evidence");
+        ADI_CHECK(res.response_text.find("ABSTAIN") != std::string::npos);
         ADI_CHECK(res.feedback_events.size() == 1);
         ADI_CHECK(res.feedback_events[0].new_docs_added == 0);
     }
