@@ -4,11 +4,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cstdlib>
 #include <ctime>
 #include <iomanip>
-#include <regex>
+#include <optional>
 #include <sstream>
 
 namespace adi::harness {
@@ -45,6 +46,117 @@ std::string format_double(double v) {
     return oss.str();
 }
 
+bool is_ascii_digit(char c) noexcept {
+    return c >= '0' && c <= '9';
+}
+
+bool is_ascii_alpha(char c) noexcept {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+void skip_spaces(std::string_view sv, std::size_t& pos) noexcept {
+    while (pos < sv.size() && (sv[pos] == ' ' || sv[pos] == '\t' || sv[pos] == '\r' || sv[pos] == '\n')) {
+        ++pos;
+    }
+}
+
+bool parse_number_token(std::string_view sv, std::size_t& pos, bool allow_plus, double& out) noexcept {
+    const std::size_t start = pos;
+    if (pos < sv.size() && (sv[pos] == '-' || (allow_plus && sv[pos] == '+'))) {
+        ++pos;
+    }
+    const std::size_t digits_start = pos;
+    while (pos < sv.size() && is_ascii_digit(sv[pos])) {
+        ++pos;
+    }
+    if (pos == digits_start) {
+        pos = start;
+        return false;
+    }
+    if (pos + 1 < sv.size() && sv[pos] == '.' && is_ascii_digit(sv[pos + 1])) {
+        ++pos;
+        while (pos < sv.size() && is_ascii_digit(sv[pos])) {
+            ++pos;
+        }
+    }
+    const std::string_view tok = sv.substr(start, pos - start);
+    const auto res = std::from_chars(tok.data(), tok.data() + tok.size(), out);
+    if (res.ec != std::errc{} || res.ptr != tok.data() + tok.size()) {
+        pos = start;
+        return false;
+    }
+    return true;
+}
+
+bool parse_unit_token(std::string_view sv, std::size_t& pos, std::string& out_unit) {
+    const std::size_t start = pos;
+    while (pos < sv.size() && is_ascii_alpha(sv[pos])) {
+        ++pos;
+    }
+    if (pos == start) {
+        return false;
+    }
+    out_unit.assign(sv.substr(start, pos - start));
+    return true;
+}
+
+struct ParsedUnitAddition {
+    double a{};
+    std::string ua;
+    double b{};
+    std::string ub;
+};
+
+std::optional<ParsedUnitAddition> parse_unit_addition(std::string_view text) {
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        std::size_t pos = i;
+        double a = 0.0;
+        std::string ua;
+        double b = 0.0;
+        std::string ub;
+        if (!parse_number_token(text, pos, true, a)) continue;
+        skip_spaces(text, pos);
+        if (!parse_unit_token(text, pos, ua)) continue;
+        skip_spaces(text, pos);
+        if (pos >= text.size() || text[pos] != '+') continue;
+        ++pos;
+        skip_spaces(text, pos);
+        if (!parse_number_token(text, pos, true, b)) continue;
+        skip_spaces(text, pos);
+        if (!parse_unit_token(text, pos, ub)) continue;
+        return ParsedUnitAddition{a, std::move(ua), b, std::move(ub)};
+    }
+    return std::nullopt;
+}
+
+std::optional<std::string> extract_quoted_payload(std::string_view text) {
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char q = text[i];
+        if (q != '`' && q != '"' && q != '\'') continue;
+        const std::size_t close = text.find(q, i + 1);
+        if (close != std::string_view::npos && close > i + 1) {
+            return std::string(text.substr(i + 1, close - i - 1));
+        }
+    }
+    return std::nullopt;
+}
+
+std::vector<TypedValue> extract_numbers(std::string_view text) {
+    std::vector<TypedValue> nums;
+    std::size_t i = 0;
+    while (i < text.size()) {
+        std::size_t pos = i;
+        double val = 0.0;
+        if (parse_number_token(text, pos, false, val)) {
+            nums.push_back(TypedValue{val, "unitless", 6});
+            i = pos;
+        } else {
+            ++i;
+        }
+    }
+    return nums;
+}
+
 // Deterministic inline compute detector for pure math/unit/hash stimuli.
 bool try_native_deterministic_compute(
     const Stimulus& stim,
@@ -75,47 +187,32 @@ bool try_native_deterministic_compute(
     const std::string low = to_lower_copy(stim.raw_text);
 
     // 2. Incompatible unit addition check (e.g., "10 ms + 5 MB")
-    {
-        static const std::regex unit_add_re(R"(([+-]?\d+(?:\.\d+)?)\s*([a-zA-Z]+)\s*\+\s*([+-]?\d+(?:\.\d+)?)\s*([a-zA-Z]+))");
-        std::smatch m;
-        if (std::regex_search(stim.raw_text, m, unit_add_re)) {
-            try {
-                const double a = std::stod(m[1].str());
-                const std::string ua = m[2].str();
-                const double b = std::stod(m[3].str());
-                const std::string ub = m[4].str();
-                ComputeRequest req;
-                req.op = ComputeOp::ADD;
-                req.operands = {TypedValue{a, ua, 4}, TypedValue{b, ub, 4}};
-                ++compute_ops;
-                const auto res = CognitiveOperators::compute(req);
-                if (!res.ok) {
-                    out_text = "Cannot add incompatible units '" + ua + "' and '" + ub + "' (" + res.error_code + ": " + res.detail + ").";
-                    out_detail = "native_unit_mismatch_caught";
-                    return true;
-                }
-                out_text = format_double(res.value.as_double()) + " " + res.value.unit;
-                out_detail = "native_unit_add_ok";
-                return true;
-            } catch (const std::exception&) {
-                return false;
-            }
+    if (const auto parsed = parse_unit_addition(stim.raw_text)) {
+        ComputeRequest req;
+        req.op = ComputeOp::ADD;
+        req.operands = {TypedValue{parsed->a, parsed->ua, 4}, TypedValue{parsed->b, parsed->ub, 4}};
+        ++compute_ops;
+        const auto res = CognitiveOperators::compute(req);
+        if (!res.ok) {
+            out_text = "Cannot add incompatible units '" + parsed->ua + "' and '" + parsed->ub + "' (" + res.error_code + ": " + res.detail + ").";
+            out_detail = "native_unit_mismatch_caught";
+            return true;
         }
+        out_text = format_double(res.value.as_double()) + " " + res.value.unit;
+        out_detail = "native_unit_add_ok";
+        return true;
     }
 
     // 3. Explicit SHA-256 of backticked or quoted string
     if (low.find("sha256") != std::string::npos || low.find("sha-256") != std::string::npos) {
-        static const std::regex quoted_re(R"re((?:`([^`]+)`|"([^"]+)"|'([^']+)'))re");
-        std::smatch m;
-        if (std::regex_search(stim.raw_text, m, quoted_re)) {
-            std::string payload = m[1].matched ? m[1].str() : (m[2].matched ? m[2].str() : m[3].str());
+        if (const auto payload = extract_quoted_payload(stim.raw_text)) {
             ComputeRequest req;
             req.op = ComputeOp::SHA256;
-            req.text_input = payload;
+            req.text_input = *payload;
             ++compute_ops;
             const auto res = CognitiveOperators::compute(req);
             if (res.ok) {
-                out_text = "SHA-256(\"" + payload + "\") = " + res.sha256_hex;
+                out_text = "SHA-256(\"" + *payload + "\") = " + res.sha256_hex;
                 out_detail = "native_sha256_ok";
                 return true;
             }
@@ -124,17 +221,7 @@ bool try_native_deterministic_compute(
 
     // 4. Mean/average of explicit numeric list
     if (contains_any(low, {"mean of", "average of", "sum of"})) {
-        static const std::regex num_re(R"(-?\d+(?:\.\d+)?)");
-        std::vector<TypedValue> nums;
-        auto begin = std::sregex_iterator(stim.raw_text.begin(), stim.raw_text.end(), num_re);
-        auto end = std::sregex_iterator();
-        for (auto it = begin; it != end; ++it) {
-            try {
-                nums.push_back(TypedValue{std::stod(it->str()), "unitless", 6});
-            } catch (const std::exception&) {
-                return false;
-            }
-        }
+        std::vector<TypedValue> nums = extract_numbers(stim.raw_text);
         if (nums.size() >= 2) {
             ComputeRequest req;
             req.op = (low.find("sum of") != std::string::npos) ? ComputeOp::ADD : ComputeOp::MEAN;

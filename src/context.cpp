@@ -326,7 +326,8 @@ ContextProjection KnowledgeIndex::select(
             continue;
         }
         std::string excerpt = d.content.substr(0, remaining);
-        if (d.content.size() > remaining) {
+        if (d.content.size() > remaining &&
+            (static_cast<unsigned char>(d.content[remaining]) & 0xC0) == 0x80) {
             // Trim any trailing incomplete UTF-8 multi-byte sequence from truncation
             while (!excerpt.empty() && (static_cast<unsigned char>(excerpt.back()) & 0xC0) == 0x80) {
                 excerpt.pop_back();

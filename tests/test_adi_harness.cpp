@@ -104,6 +104,33 @@ void test_deterministic_compute_zero_llm_calls() {
     ADI_CHECK(r_mean.outcome_kind == adi::harness::OutcomeKind::EXACT_COMPUTATION);
     ADI_CHECK(r_mean.response_text.find("25") != std::string::npos);
     ADI_CHECK(r_mean.cost.llm_calls == 0);
+
+    adi::harness::Stimulus s_same;
+    s_same.stimulus_id = "s-same-unit";
+    s_same.raw_text = "Add 1.5 ms + 2.5 ms";
+    const auto r_same = harness.process_stimulus(s_same, adi::harness::ResourceBudget{});
+    ADI_CHECK(r_same.ok);
+    ADI_CHECK(r_same.outcome_kind == adi::harness::OutcomeKind::EXACT_COMPUTATION);
+    ADI_CHECK(r_same.response_text == "4 ms");
+    ADI_CHECK(r_same.cost.llm_calls == 0);
+
+    adi::harness::Stimulus s_sha;
+    s_sha.stimulus_id = "s-sha";
+    s_sha.raw_text = "Compute sha256 of `abc`";
+    const auto r_sha = harness.process_stimulus(s_sha, adi::harness::ResourceBudget{});
+    ADI_CHECK(r_sha.ok);
+    ADI_CHECK(r_sha.outcome_kind == adi::harness::OutcomeKind::EXACT_COMPUTATION);
+    ADI_CHECK(r_sha.response_text.find("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") != std::string::npos);
+    ADI_CHECK(r_sha.cost.llm_calls == 0);
+
+    adi::harness::Stimulus s_sum;
+    s_sum.stimulus_id = "s-sum";
+    s_sum.raw_text = "Compute sum of -2.5, 5.5, 3.0";
+    const auto r_sum = harness.process_stimulus(s_sum, adi::harness::ResourceBudget{});
+    ADI_CHECK(r_sum.ok);
+    ADI_CHECK(r_sum.outcome_kind == adi::harness::OutcomeKind::EXACT_COMPUTATION);
+    ADI_CHECK(r_sum.response_text == "sum=6");
+    ADI_CHECK(r_sum.cost.llm_calls == 0);
 }
 
 void test_selective_retrieval_filters_distractors_and_superseded() {
@@ -245,6 +272,28 @@ void test_state_continuity_tamper_and_503_recovery() {
     std::filesystem::remove(tmp_path);
 }
 
+void test_utf8_truncation_boundary() {
+    // 64 ASCII bytes + 4-byte UTF-8 emoji + trailing ASCII
+    const std::string prefix(64, 'a');
+    const std::string emoji = "\xF0\x9F\x92\x9B";
+    const std::string doc_text = prefix + " utf8check " + emoji + " tailtext";
+
+    adi::harness::KnowledgeIndex idx;
+    idx.add_document({
+        "utf8.md", "utf8.md", "UTF8 Boundary", "current", "", "synthetic_authorized_fixture",
+        doc_text, "", {}});
+
+    // Split mid-emoji: prefix (64) + " utf8check " (11) = 75 bytes, + 2 bytes of 4-byte emoji = 77
+    const auto split_proj = idx.select("utf8check tailtext", 1, 77, false);
+    ADI_CHECK(split_proj.selected_items.size() == 1);
+    ADI_CHECK(split_proj.selected_items[0].excerpt == prefix + " utf8check ");
+
+    // Exact boundary right after complete 4-byte emoji: 75 + 4 = 79 bytes
+    const auto exact_proj = idx.select("utf8check tailtext", 1, 79, false);
+    ADI_CHECK(exact_proj.selected_items.size() == 1);
+    ADI_CHECK(exact_proj.selected_items[0].excerpt == prefix + " utf8check " + emoji);
+}
+
 }  // namespace
 
 int main() {
@@ -253,6 +302,7 @@ int main() {
     test_selective_retrieval_filters_distractors_and_superseded();
     test_authority_three_way_separation();
     test_state_continuity_tamper_and_503_recovery();
+    test_utf8_truncation_boundary();
     std::cout << "test_adi_harness: all 5 suites passed\n";
     return 0;
 }
