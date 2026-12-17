@@ -293,7 +293,7 @@ std::optional<CognitiveState> CognitiveState::from_json(const JsonValue& val, st
     }
     CognitiveState st;
     st.format_version = val.get_string("format_version", "1.0");
-    st.runtime_id = val.get_string("runtime_id", "adi-genesis-internal-aya");
+    st.runtime_id = val.get_string("runtime_id", "aya-runtime");
     if (const auto* cont = val.get("continuation")) {
         if (auto parsed_cont = Continuation::from_json(*cont)) {
             st.continuation = std::move(*parsed_cont);

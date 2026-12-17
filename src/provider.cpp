@@ -190,6 +190,11 @@ ProviderResponse BrokerCommandProvider::infer(const ProviderRequest& req) {
     ProviderResponse resp;
     resp.auto_replay = false;
     resp.conservative_recovery = true;
+    if (broker_script_.empty()) {
+        resp.status = "provider_not_configured";
+        resp.error = "broker_script_not_configured";
+        return resp;
+    }
 
     std::error_code ec;
     const fs::path tmp_dir = fs::temp_directory_path(ec) / ("adi_harness_req_" + std::to_string(::getpid()));
@@ -298,6 +303,11 @@ ProviderResponse BrokerCommandProvider::infer(const ProviderRequest& req) {
 BrokerRecallResponse BrokerCommandProvider::recall_broker(const BrokerRecallRequest& req) {
     namespace fs = std::filesystem;
     BrokerRecallResponse resp;
+    if (broker_script_.empty()) {
+        resp.status = "denied";
+        resp.error = "broker_script_not_configured";
+        return resp;
+    }
     std::error_code ec;
     const fs::path tmp_dir = fs::temp_directory_path(ec) / ("adi_harness_recall_" + std::to_string(::getpid()));
     fs::create_directories(tmp_dir, ec);
@@ -387,6 +397,12 @@ AdvisoryDecision BrokerCommandProvider::advise(const DecisionQuestion& req) {
 
     if (!dec.lint_warnings.empty()) {
         dec.error = "decision_question_lint_failed";
+        dec.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        return dec;
+    }
+    if (broker_script_.empty()) {
+        dec.answer.status = "not_run";
+        dec.error = "broker_script_not_configured";
         dec.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         return dec;
     }

@@ -31,6 +31,13 @@ enum class FacultyOp : std::uint8_t {
     ABSTAIN = 10,
     PROVIDER_INFER = 11,
     EXTERNAL_ACTION = 12,
+    QUERY_ENV_STATE = 13,
+    DIFF_ENV_STATE = 14,
+    INSPECT_VISUAL_REGION = 15,
+    RUN_SELECTIVE_OCR = 16,
+    CORRELATE_MODALITIES = 17,
+    WATCH_EXPECTATION = 18,
+    REOPEN_PROVENANCE = 19,
 };
 
 [[nodiscard]] const char* to_string(FacultyOp op) noexcept;
@@ -156,6 +163,29 @@ struct NativeComputation {
     [[nodiscard]] JsonValue to_json() const;
 };
 
+struct EnvAccounting {
+    std::uint64_t env_queries{0};
+    std::uint64_t targeted_roi_inspections{0};
+    std::uint64_t full_screenshot_requests{0};
+
+    [[nodiscard]] JsonValue to_json() const;
+};
+
+struct EnvFacultyCallResult {
+    bool ok{false};
+    std::string op{};
+    std::string error{};
+    JsonValue payload{nullptr};
+    bool is_roi_inspection{false};
+    bool is_full_screenshot{false};
+};
+
+class IEnvFacultyDispatcher {
+public:
+    virtual ~IEnvFacultyDispatcher() = default;
+    [[nodiscard]] virtual EnvFacultyCallResult dispatch(const std::string& action, const JsonValue& params) = 0;
+};
+
 struct TurnResult {
     bool ok{true};
     OutcomeKind outcome_kind{OutcomeKind::NO_OP};
@@ -173,6 +203,8 @@ struct TurnResult {
     std::vector<IntellectualQuestion> resolved_questions{};
     std::vector<CognitiveResidual> cognitive_residuals{};
     std::vector<NativeComputation> native_computations{};
+    std::vector<JsonValue> env_observations{};
+    EnvAccounting env_accounting{};
     std::vector<PolicyDecision> authority_decisions{};
     std::vector<JsonValue> external_actions{};
     TurnTrace trace{};
@@ -200,6 +232,10 @@ public:
         identity_ = std::move(identity);
     }
 
+    void set_env_dispatcher(IEnvFacultyDispatcher* dispatcher) noexcept {
+        env_dispatcher_ = dispatcher;
+    }
+
     [[nodiscard]] const IdentityProjection& identity() const noexcept { return identity_; }
 
     [[nodiscard]] TurnResult process_stimulus(const Stimulus& stim, const ResourceBudget& budget);
@@ -212,6 +248,7 @@ private:
     KnowledgeIndex index_;
     IProviderBackend& provider_;
     IProviderBackend* advisory_provider_{nullptr};
+    IEnvFacultyDispatcher* env_dispatcher_{nullptr};
     IdentityProjection identity_{};
 };
 

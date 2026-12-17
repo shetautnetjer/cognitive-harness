@@ -104,7 +104,7 @@ private:
 // Host-side broker subprocess provider invoking `python3 <broker_script> process-request`.
 class BrokerCommandProvider final : public IProviderBackend {
 public:
-    explicit BrokerCommandProvider(std::string broker_script = "/home/ayahwm/Work/OS/ADI/host/adi_broker.py");
+    explicit BrokerCommandProvider(std::string broker_script = "");
 
     [[nodiscard]] ProviderResponse infer(const ProviderRequest& req) override;
     [[nodiscard]] BrokerRecallResponse recall_broker(const BrokerRecallRequest& req) override;

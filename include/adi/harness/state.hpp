@@ -131,7 +131,7 @@ struct CostAccounting {
 
 struct CognitiveState {
     std::string format_version{"1.0"};
-    std::string runtime_id{"adi-genesis-internal-aya"};
+    std::string runtime_id{"aya-runtime"};
     Continuation continuation{};
     std::vector<IntellectualQuestion> open_questions{};
     std::string updated_utc{};

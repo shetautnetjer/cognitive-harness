@@ -17,7 +17,7 @@ enum class AcpIsolationPolicy : std::uint8_t {
 struct AcpClientConfig {
     std::string acp_bin{"agy"};
     std::vector<std::string> acp_args{"acp"};
-    std::string cwd{"/tmp/adi-acp-empty-jail"};
+    std::string cwd{};
     AcpIsolationPolicy policy{AcpIsolationPolicy::UNTRUSTED_GUEST_BROKER};
     std::string system_prompt_append{};
     std::uint64_t timeout_ms{60000};

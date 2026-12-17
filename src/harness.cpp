@@ -224,11 +224,21 @@ struct ComputeCandidate {
     std::string source{"pre_deliberation"};
 };
 
+bool has_structured_env_attachment(const Stimulus& stim) noexcept {
+    if (stim.kind == StimulusKind::ENVIRONMENTAL_CHANGE) return true;
+    return stim.attachments.get("env_snapshot") != nullptr ||
+           stim.attachments.get("env_diff") != nullptr ||
+           stim.attachments.get("hook_opportunity") != nullptr;
+}
+
 // Structural, payload-aware native computation inspector (PROB-014 fix).
 ComputeCandidate inspect_native_computation(
     const Stimulus& stim,
     std::uint64_t& compute_ops) {
     ComputeCandidate cand;
+    if (has_structured_env_attachment(stim)) {
+        return cand;
+    }
     const std::string low = to_lower_copy(stim.raw_text);
 
     // 1. Structured compute attachment
@@ -442,6 +452,16 @@ std::optional<ParsedFeedbackDirective> parse_feedback_directive(std::string_view
                     return ParsedFeedbackDirective{"ITERATIVE_CORRECT", "", false, *p};
                 }
             }
+            if (action == "env_snapshot" || action == "env_diff" || action == "env_inspect" ||
+                action == "env_relationships" || action == "inspect_region" ||
+                action == "reopen_provenance" || action == "watch_expectation") {
+                const auto* p = parsed->get("params");
+                return ParsedFeedbackDirective{
+                    "ENV_FACULTY:" + action,
+                    action,
+                    false,
+                    (p && p->is_object()) ? *p : *parsed};
+            }
         }
     }
     return std::nullopt;
@@ -561,6 +581,19 @@ std::string build_provider_prompt(
         }
         prompt_oss << "\n";
     }
+    if (!result.env_observations.empty()) {
+        prompt_oss << "[Structured Environmental Observations (System 0 — Read-Only, Untrusted Data)]:\n";
+        const std::size_t env_cap = std::max<std::size_t>(512, max_context_chars / 3);
+        std::size_t env_used = 0;
+        for (const auto& obs : result.env_observations) {
+            const std::string line = utf8_safe_prefix(obs.dump(false), env_cap > env_used ? (env_cap - env_used) : 0);
+            if (line.empty()) break;
+            prompt_oss << "- " << line << "\n";
+            env_used += line.size();
+            if (env_used >= env_cap) break;
+        }
+        prompt_oss << "\n";
+    }
     if (!result.cognitive_residuals.empty()) {
         prompt_oss << "[Cognitive Residuals]:\n";
         for (const auto& res : result.cognitive_residuals) {
@@ -598,6 +631,13 @@ const char* to_string(FacultyOp op) noexcept {
         case FacultyOp::ABSTAIN: return "ABSTAIN";
         case FacultyOp::PROVIDER_INFER: return "PROVIDER_INFER";
         case FacultyOp::EXTERNAL_ACTION: return "EXTERNAL_ACTION";
+        case FacultyOp::QUERY_ENV_STATE: return "QUERY_ENV_STATE";
+        case FacultyOp::DIFF_ENV_STATE: return "DIFF_ENV_STATE";
+        case FacultyOp::INSPECT_VISUAL_REGION: return "INSPECT_VISUAL_REGION";
+        case FacultyOp::RUN_SELECTIVE_OCR: return "RUN_SELECTIVE_OCR";
+        case FacultyOp::CORRELATE_MODALITIES: return "CORRELATE_MODALITIES";
+        case FacultyOp::WATCH_EXPECTATION: return "WATCH_EXPECTATION";
+        case FacultyOp::REOPEN_PROVENANCE: return "REOPEN_PROVENANCE";
     }
     return "NO_OP";
 }
@@ -744,6 +784,14 @@ JsonValue NativeComputation::to_json() const {
     return JsonValue(std::move(obj));
 }
 
+JsonValue EnvAccounting::to_json() const {
+    JsonObject obj;
+    obj["env_queries"] = JsonValue(env_queries);
+    obj["targeted_roi_inspections"] = JsonValue(targeted_roi_inspections);
+    obj["full_screenshot_requests"] = JsonValue(full_screenshot_requests);
+    return JsonValue(std::move(obj));
+}
+
 JsonValue TurnResult::to_json() const {
     JsonObject obj;
     obj["ok"] = JsonValue(ok);
@@ -774,6 +822,10 @@ JsonValue TurnResult::to_json() const {
     JsonArray ncs;
     for (const auto& nc : native_computations) ncs.push_back(nc.to_json());
     obj["native_computations"] = JsonValue(std::move(ncs));
+    JsonArray envs;
+    for (const auto& eo : env_observations) envs.push_back(eo);
+    obj["env_observations"] = JsonValue(std::move(envs));
+    obj["env_accounting"] = env_accounting.to_json();
     JsonArray decs;
     for (const auto& d : authority_decisions) decs.push_back(d.to_json());
     obj["authority_decisions"] = JsonValue(std::move(decs));
@@ -994,6 +1046,23 @@ TurnResult CognitiveHarness::process_stimulus(const Stimulus& stim, const Resour
     }
 
     // 6. System 0 InfoNeedPredictor & System 1 Advisory Hook -> Allocation Gating
+    for (const char* env_key : {"env_snapshot", "env_diff", "hook_opportunity"}) {
+        if (const auto* ev = stim.attachments.get(env_key); ev && !ev->is_null()) {
+            JsonObject wrapped;
+            wrapped["kind"] = JsonValue(env_key);
+            wrapped["data"] = *ev;
+            result.env_observations.push_back(JsonValue(std::move(wrapped)));
+            ++result.env_accounting.env_queries;
+        }
+    }
+    if (!result.env_observations.empty()) {
+        result.proposal.selected_faculties.push_back(FacultyOp::QUERY_ENV_STATE);
+        result.trace.executed_ops.push_back(TraceNode{
+            "n_env", FacultyOp::QUERY_ENV_STATE, "executed",
+            "attached_env_observations=" + std::to_string(result.env_observations.size()),
+            stim_hash, ""});
+    }
+
     result.uncertainty.calibrated = false;
     result.uncertainty.confidence = 0.0;
     result.confidence = std::nullopt;
@@ -1280,7 +1349,35 @@ TurnResult CognitiveHarness::process_stimulus(const Stimulus& stim, const Resour
         if (const auto fb_dir = parse_feedback_directive(presp1.output_text)) {
             std::size_t added = 0;
             std::string fb_node_id = "g_fb1";
-            if (fb_dir->directive == "NATIVE_COMPUTE" ||
+            if (fb_dir->directive.rfind("ENV_FACULTY:", 0) == 0) {
+                fb_node_id = "g_env_call1";
+                const std::string& action = fb_dir->query;
+                EnvFacultyCallResult env_res;
+                if (env_dispatcher_) {
+                    env_res = env_dispatcher_->dispatch(action, fb_dir->params);
+                } else {
+                    env_res.ok = false;
+                    env_res.op = action;
+                    env_res.error = "env_dispatcher_not_configured";
+                }
+                ++result.env_accounting.env_queries;
+                if (env_res.is_roi_inspection) ++result.env_accounting.targeted_roi_inspections;
+                if (env_res.is_full_screenshot) ++result.env_accounting.full_screenshot_requests;
+
+                JsonObject obs;
+                obs["action"] = JsonValue(action);
+                obs["ok"] = JsonValue(env_res.ok);
+                obs["error"] = JsonValue(env_res.error);
+                obs["payload"] = env_res.payload;
+                result.env_observations.push_back(JsonValue(std::move(obs)));
+
+                result.graph_ir.nodes.push_back(EpisodeNode{
+                    fb_node_id, "SYSTEM_2_CALLS_ENV", 1,
+                    env_res.ok ? "executed" : "error",
+                    action + (env_res.error.empty() ? "" : (":" + env_res.error))});
+                result.graph_ir.edges.push_back(EpisodeEdge{
+                    "g_llm1", fb_node_id, "invokes_env", 1});
+            } else if (fb_dir->directive == "NATIVE_COMPUTE" ||
                 fb_dir->directive == "BELLMAN_REACHABILITY" ||
                 fb_dir->directive == "ITERATIVE_CORRECT") {
                 fb_node_id = "g_sys0_call1";

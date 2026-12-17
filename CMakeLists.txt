@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(adi_harness VERSION 1.0.0 LANGUAGES CXX)
+project(adi_harness VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -10,13 +10,18 @@ if(ADI_HARNESS_ENABLE_SANITIZERS)
     set(ADI_COG_ENABLE_SANITIZERS ON CACHE BOOL "Enable ASan and UBSan in adi_cog" FORCE)
 endif()
 
-if(NOT TARGET adi_cog_core)
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../adi_cog/CMakeLists.txt")
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+
+if(NOT TARGET CognitiveSDK::core AND NOT TARGET adi_cog_core)
+    if(DEFINED COGNITIVE_SDK_SOURCE_DIR AND EXISTS "${COGNITIVE_SDK_SOURCE_DIR}/CMakeLists.txt")
+        add_subdirectory("${COGNITIVE_SDK_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/adi_cog_sub")
+    elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../adi_cog/CMakeLists.txt")
         add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../adi_cog" "${CMAKE_CURRENT_BINARY_DIR}/adi_cog_sub")
     elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/adi_cog/CMakeLists.txt")
         add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/adi_cog" "${CMAKE_CURRENT_BINARY_DIR}/adi_cog_sub")
     else()
-        message(FATAL_ERROR "Could not locate adi_cog sibling or staged subdirectory")
+        find_package(CognitiveSDK 0.1 REQUIRED)
     endif()
 endif()
 
@@ -30,15 +35,18 @@ add_library(adi_harness_core STATIC
     src/acp_client.cpp
     src/harness.cpp
 )
+add_library(CognitiveHarness::core ALIAS adi_harness_core)
+set_target_properties(adi_harness_core PROPERTIES EXPORT_NAME core)
 
 target_include_directories(adi_harness_core
     PUBLIC
-        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 
 target_link_libraries(adi_harness_core
     PUBLIC
-        adi_cog_core
+        CognitiveSDK::core
 )
 
 target_compile_options(adi_harness_core
@@ -100,3 +108,38 @@ endif()
 
 add_test(NAME adi_harness_unit_and_adversarial COMMAND test_adi_harness)
 add_test(NAME adi_harness_cli_self_test COMMAND adi-harness self-test)
+
+install(TARGETS adi_harness_core adi-harness
+    EXPORT CognitiveHarnessTargets
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+)
+
+install(DIRECTORY include/
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+)
+
+install(EXPORT CognitiveHarnessTargets
+    FILE CognitiveHarnessTargets.cmake
+    NAMESPACE CognitiveHarness::
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/CognitiveHarness
+)
+
+configure_package_config_file(
+    ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CognitiveHarnessConfig.cmake.in
+    ${CMAKE_CURRENT_BINARY_DIR}/CognitiveHarnessConfig.cmake
+    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/CognitiveHarness
+)
+
+write_basic_package_version_file(
+    ${CMAKE_CURRENT_BINARY_DIR}/CognitiveHarnessConfigVersion.cmake
+    VERSION ${PROJECT_VERSION}
+    COMPATIBILITY SameMajorVersion
+)
+
+install(FILES
+    ${CMAKE_CURRENT_BINARY_DIR}/CognitiveHarnessConfig.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/CognitiveHarnessConfigVersion.cmake
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/CognitiveHarness
+)

@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace adi::harness {
 
@@ -19,10 +20,21 @@ enum class SideEffectClass : std::uint8_t {
     BACKEND_COGNITIVE = 4,
     HOST_MUTATION = 5,
     NETWORK_EGRESS = 6,
+    INPUT_ACTUATION = 7,
+    DISPLAY_CAPTURE_HOST = 8,
 };
 
 [[nodiscard]] const char* to_string(SideEffectClass cls) noexcept;
 [[nodiscard]] std::optional<SideEffectClass> parse_side_effect_class(std::string_view s) noexcept;
+
+struct AuthorityPolicy {
+    std::vector<std::string> forbidden_substrings{};
+    std::vector<std::string> rw_prefixes{};
+    std::vector<std::string> ro_prefixes{};
+
+    [[nodiscard]] static AuthorityPolicy default_restricted();
+    [[nodiscard]] static AuthorityPolicy adi_guest_default();
+};
 
 struct PolicyDecision {
     bool allowed{false};
@@ -46,7 +58,8 @@ public:
         BudgetOutcome budget_outcome = BudgetOutcome::ALLOW,
         EvidenceKind evidence_kind = EvidenceKind::DIRECT_OBSERVATION,
         bool requires_verified_effect = false,
-        bool has_human_or_policy_grant = true);
+        bool has_human_or_policy_grant = true,
+        const AuthorityPolicy* policy = nullptr);
 };
 
 }  // namespace adi::harness

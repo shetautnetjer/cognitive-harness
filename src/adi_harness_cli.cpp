@@ -24,6 +24,13 @@ std::string read_stdin_all() {
     return std::string(std::istreambuf_iterator<char>(std::cin), std::istreambuf_iterator<char>());
 }
 
+std::string env_or(const char* name, std::string_view fallback) {
+    if (const char* v = std::getenv(name); v && *v) {
+        return std::string(v);
+    }
+    return std::string(fallback);
+}
+
 int emit_envelope(std::string_view command, bool ok, const adi::JsonValue& result) {
     adi::JsonObject env;
     env["format_version"] = adi::JsonValue("1.0");
@@ -72,7 +79,7 @@ int handle_self_test() {
     const auto pol_unk = adi::harness::AuthorityGate::evaluate(
         "write_host",
         adi::harness::SideEffectClass::HOST_MUTATION,
-        std::string_view("/home/ayahwm/.agents/AGENTS.md"),
+        std::string_view("/home/user/.agents/AGENTS.md"),
         adi::BudgetOutcome::UNKNOWN);
     const bool auth_ok = (!pol_unk.allowed);
 
@@ -106,7 +113,7 @@ int main(int argc, char** argv) {
     }
 
     if (cmd == "state") {
-        std::string state_file = "/var/lib/adi/state/harness-state.json";
+        std::string state_file = env_or("AYA_HARNESS_STATE_FILE", "/var/lib/adi/state/harness-state.json");
         for (int i = 2; i + 1 < argc; ++i) {
             if (std::string_view(argv[i]) == "--state-file") state_file = argv[++i];
         }
@@ -147,7 +154,7 @@ int main(int argc, char** argv) {
 
     if (cmd == "recall") {
         std::string query;
-        std::string corpus = "/var/lib/adi/knowledge/m1-synthetic-corpus";
+        std::string corpus = env_or("AYA_HARNESS_CORPUS_DIR", "/var/lib/adi/knowledge/m1-synthetic-corpus");
         std::size_t max_docs = 4;
         for (int i = 2; i + 1 < argc; ++i) {
             std::string_view a(argv[i]);
@@ -174,7 +181,8 @@ int main(int argc, char** argv) {
         std::string type;
         std::uint64_t top = 3;
         std::string provider_mode = "guest-ipc";
-        std::string broker_script = "/home/ayahwm/Work/OS/ADI/host/adi_broker.py";
+        std::string broker_script = env_or("AYA_HARNESS_BROKER_SCRIPT", env_or("AYA_BROKER_SCRIPT", ""));
+        std::string ipc_root = env_or("AYA_HARNESS_IPC_ROOT", "/var/lib/adi/ipc");
         for (int i = 2; i + 1 < argc; ++i) {
             std::string_view a(argv[i]);
             if (a == "--query") query = argv[++i];
@@ -197,7 +205,7 @@ int main(int argc, char** argv) {
         if (provider_mode == "host-broker") {
             provider = std::make_unique<adi::harness::BrokerCommandProvider>(broker_script);
         } else if (provider_mode == "guest-ipc") {
-            provider = std::make_unique<adi::harness::GuestIpcProvider>();
+            provider = std::make_unique<adi::harness::GuestIpcProvider>(ipc_root);
         } else {
             return emit_error("brain-recall", "invalid --provider (expected guest-ipc|host-broker)");
         }
@@ -222,6 +230,8 @@ int main(int argc, char** argv) {
 
     if (cmd == "acp-probe") {
         adi::harness::AcpClientConfig cfg;
+        cfg.acp_bin = env_or("AYA_HARNESS_ACP_BIN", "agy");
+        cfg.cwd = env_or("AYA_HARNESS_ACP_CWD", "/tmp/adi-acp-empty-jail");
         std::string trusted_prompt;
         for (int i = 2; i + 1 < argc; ++i) {
             std::string_view a(argv[i]);
@@ -239,17 +249,18 @@ int main(int argc, char** argv) {
 
     if (cmd == "turn") {
         std::string input_json;
-        std::string corpus;
-        std::string state_file;
+        std::string corpus = env_or("AYA_HARNESS_CORPUS_DIR", "");
+        std::string state_file = env_or("AYA_HARNESS_STATE_FILE", "");
         std::string provider_mode = "none";
-        std::string broker_script = "/home/ayahwm/Work/OS/ADI/host/adi_broker.py";
+        std::string broker_script = env_or("AYA_HARNESS_BROKER_SCRIPT", env_or("AYA_BROKER_SCRIPT", ""));
+        std::string ipc_root = env_or("AYA_HARNESS_IPC_ROOT", "/var/lib/adi/ipc");
         std::string advisory_broker;
         std::string alloc_mode_str = "intent";
-        std::string identity_dir;
-        std::string runtime_identity;
+        std::string identity_dir = env_or("AYA_HARNESS_IDENTITY_DIR", "");
+        std::string runtime_identity = env_or("AYA_HARNESS_RUNTIME_IDENTITY", "");
         bool no_identity = false;
-        std::string acp_bin = "agy";
-        std::string acp_cwd = "/tmp/adi-acp-empty-jail";
+        std::string acp_bin = env_or("AYA_HARNESS_ACP_BIN", "agy");
+        std::string acp_cwd = env_or("AYA_HARNESS_ACP_CWD", "/tmp/adi-acp-empty-jail");
         bool acp_trusted_parity_only = false;
         std::uint64_t max_llm = 1;
         std::uint64_t max_chars = 6000;
@@ -346,7 +357,7 @@ int main(int argc, char** argv) {
 
         std::unique_ptr<adi::harness::IProviderBackend> provider;
         if (provider_mode == "guest-ipc") {
-            provider = std::make_unique<adi::harness::GuestIpcProvider>();
+            provider = std::make_unique<adi::harness::GuestIpcProvider>(ipc_root);
         } else if (provider_mode == "host-broker") {
             provider = std::make_unique<adi::harness::BrokerCommandProvider>(broker_script);
         } else if (provider_mode == "acp-stdio") {

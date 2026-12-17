@@ -878,6 +878,95 @@ void test_m2d_prob014_mixed_compute_and_bidirectional_sys0() {
     }
 }
 
+class MockEnvDispatcher final : public adi::harness::IEnvFacultyDispatcher {
+public:
+    int calls{0};
+    std::string last_action{};
+
+    adi::harness::EnvFacultyCallResult dispatch(const std::string& action, const adi::JsonValue&) override {
+        ++calls;
+        last_action = action;
+        adi::harness::EnvFacultyCallResult res;
+        res.ok = true;
+        res.op = action;
+        adi::JsonObject payload;
+        payload["observed_text"] = adi::JsonValue("ROI_OK");
+        res.payload = adi::JsonValue(std::move(payload));
+        res.is_roi_inspection = (action == "inspect_region");
+        return res;
+    }
+};
+
+void test_perception_v0_authority_and_env_faculties() {
+    // 1. INPUT_ACTUATION and DISPLAY_CAPTURE_HOST are unconditionally forbidden
+    const auto d_act = adi::harness::AuthorityGate::evaluate(
+        "click_button", adi::harness::SideEffectClass::INPUT_ACTUATION,
+        std::nullopt, adi::BudgetOutcome::ALLOW);
+    ADI_CHECK(!d_act.allowed);
+    ADI_CHECK(d_act.reason == "forbidden_side_effect:input_actuation");
+
+    const auto d_cap = adi::harness::AuthorityGate::evaluate(
+        "capture_host_screen", adi::harness::SideEffectClass::DISPLAY_CAPTURE_HOST,
+        std::nullopt, adi::BudgetOutcome::ALLOW);
+    ADI_CHECK(!d_cap.allowed);
+    ADI_CHECK(d_cap.reason == "forbidden_side_effect:display_capture_host");
+
+    // 2. AuthorityPolicy::default_restricted() allows /tmp but denies /var/lib/adi
+    const auto restricted = adi::harness::AuthorityPolicy::default_restricted();
+    const auto d_tmp = adi::harness::AuthorityGate::evaluate(
+        "write_tmp", adi::harness::SideEffectClass::GUEST_STATE,
+        std::string_view("/tmp/aya_ok.json"), adi::BudgetOutcome::ALLOW,
+        adi::EvidenceKind::DIRECT_OBSERVATION, false, true, &restricted);
+    ADI_CHECK(d_tmp.allowed);
+    const auto d_var = adi::harness::AuthorityGate::evaluate(
+        "write_var", adi::harness::SideEffectClass::GUEST_STATE,
+        std::string_view("/var/lib/adi/state/x.json"), adi::BudgetOutcome::ALLOW,
+        adi::EvidenceKind::DIRECT_OBSERVATION, false, true, &restricted);
+    ADI_CHECK(!d_var.allowed);
+
+    // 3. ENVIRONMENTAL_CHANGE / env_snapshot attachment never hijacked by inspect_native_computation
+    adi::harness::CognitiveState st;
+    adi::harness::KnowledgeIndex idx;
+    MockRecordingProvider prov;
+    MockEnvDispatcher env_disp;
+    prov.canned_outputs = {
+        "{\"action\":\"inspect_region\",\"params\":{\"region\":\"top_bar\"}}",
+        "Observed ROI_OK in top_bar."
+    };
+    adi::harness::CognitiveHarness harness(st, idx, prov);
+    harness.set_env_dispatcher(&env_disp);
+
+    adi::JsonObject snap;
+    snap["window"] = adi::JsonValue("editor");
+    adi::JsonObject att;
+    att["env_snapshot"] = adi::JsonValue(std::move(snap));
+    adi::harness::Stimulus stim;
+    stim.stimulus_id = "s-env-1";
+    stim.kind = adi::harness::StimulusKind::ENVIRONMENTAL_CHANGE;
+    stim.raw_text = "Inspect top bar after 10 ms + 5 MB event.";
+    stim.attachments = adi::JsonValue(std::move(att));
+
+    adi::harness::ResourceBudget b;
+    b.alloc_mode = adi::harness::AllocMode::RECURRENT;
+    b.max_llm_calls = 2;
+    b.max_cycles = 2;
+    const auto res = harness.process_stimulus(stim, b);
+    ADI_CHECK(res.ok);
+    ADI_CHECK(res.native_computations.empty());
+    ADI_CHECK(res.cost.llm_calls == 2);
+    ADI_CHECK(env_disp.calls == 1);
+    ADI_CHECK(env_disp.last_action == "inspect_region");
+    ADI_CHECK(res.env_accounting.env_queries == 2);
+    ADI_CHECK(res.env_accounting.targeted_roi_inspections == 1);
+    ADI_CHECK(res.env_observations.size() == 2);
+    ADI_CHECK(prov.last_prompt.find("[Structured Environmental Observations") != std::string::npos);
+    bool has_env_node = false;
+    for (const auto& n : res.graph_ir.nodes) {
+        if (n.kind == "SYSTEM_2_CALLS_ENV") has_env_node = true;
+    }
+    ADI_CHECK(has_env_node);
+}
+
 }  // namespace
 
 int main() {
@@ -895,6 +984,7 @@ int main() {
     test_m2c_cross_session_open_question_resolution();
     test_m2c_acp_isolation_gate_and_trusted_parity();
     test_m2d_prob014_mixed_compute_and_bidirectional_sys0();
-    std::cout << "test_adi_harness: all 14 suites passed\n";
+    test_perception_v0_authority_and_env_faculties();
+    std::cout << "test_adi_harness: all 15 suites passed\n";
     return 0;
 }
