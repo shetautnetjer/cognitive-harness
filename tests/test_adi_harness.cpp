@@ -792,6 +792,92 @@ void test_m2c_acp_isolation_gate_and_trusted_parity() {
     fs::remove_all(jail_dir);
 }
 
+void test_m2d_prob014_mixed_compute_and_bidirectional_sys0() {
+    adi::harness::KnowledgeIndex idx;
+
+    // 1. PROB-014 pasted JSON with "content_sha256" -> zero compute hijack, reaches System 2
+    {
+        adi::harness::CognitiveState st;
+        MockRecordingProvider prov;
+        adi::harness::CognitiveHarness harness(st, idx, prov);
+
+        adi::harness::Stimulus stim;
+        stim.stimulus_id = "s-m2d-prob014";
+        stim.raw_text = "Examine my snapshot {\"format_version\":\"1.0\",\"content_sha256\":\"deadbeef\"} and reflect on limitations.";
+        const auto res = harness.process_stimulus(stim, adi::harness::ResourceBudget{});
+        ADI_CHECK(res.ok);
+        ADI_CHECK(res.cost.llm_calls == 1);
+        ADI_CHECK(res.native_computations.empty());
+    }
+
+    // 2. Mixed compute + reflection -> executes native compute AND proceeds to System 2
+    {
+        adi::harness::CognitiveState st;
+        MockRecordingProvider prov;
+        adi::harness::CognitiveHarness harness(st, idx, prov);
+
+        adi::harness::Stimulus stim;
+        stim.stimulus_id = "s-m2d-mixed";
+        stim.raw_text = "Compute the exact mean of 14, 22, 30, 38 and explain why the sample mean alone hides tail latency spikes.";
+        const auto res = harness.process_stimulus(stim, adi::harness::ResourceBudget{});
+        ADI_CHECK(res.ok);
+        ADI_CHECK(res.cost.llm_calls == 1);
+        ADI_CHECK(res.native_computations.size() == 1);
+        ADI_CHECK(res.native_computations[0].result_text.find("26") != std::string::npos);
+        ADI_CHECK(prov.last_prompt.find("[System 0 Verified Native Computations]") != std::string::npos);
+        ADI_CHECK(prov.last_prompt.find("mean=26") != std::string::npos);
+    }
+
+    // 3. Standalone compute -> 0 LLM calls, DETERMINISTIC_RESOLVED
+    {
+        adi::harness::CognitiveState st;
+        MockRecordingProvider prov;
+        adi::harness::CognitiveHarness harness(st, idx, prov);
+
+        adi::harness::Stimulus stim;
+        stim.stimulus_id = "s-m2d-standalone";
+        stim.raw_text = "Compute the exact mean of 12, 18, 24, 30.";
+        const auto res = harness.process_stimulus(stim, adi::harness::ResourceBudget{});
+        ADI_CHECK(res.ok);
+        ADI_CHECK(res.cost.llm_calls == 0);
+        ADI_CHECK(res.graph_ir.stop_reason == adi::harness::StopReason::DETERMINISTIC_RESOLVED);
+        ADI_CHECK(res.native_computations.size() == 1);
+        ADI_CHECK(res.response_text == "mean=21");
+    }
+
+    // 4. Bidirectional System 2 -> System 0 bellman_reachability call in RECURRENT mode
+    {
+        adi::harness::CognitiveState st;
+        MockRecordingProvider prov;
+        prov.canned_outputs = {
+            "{\"action\":\"bellman_reachability\",\"params\":{\"num_states\":3,\"goal_states\":[2],\"horizon\":3,\"allow_predicted_edges\":false,\"transitions\":[{\"from\":0,\"action\":0,\"to\":1,\"prob\":1.0,\"edge_kind\":\"observed\",\"precondition_ok\":true},{\"from\":1,\"action\":0,\"to\":2,\"prob\":1.0,\"edge_kind\":\"observed\",\"precondition_ok\":true}]}}",
+            "Verified reachability from state 0 to goal 2."
+        };
+        adi::harness::CognitiveHarness harness(st, idx, prov);
+
+        adi::harness::Stimulus stim;
+        stim.stimulus_id = "s-m2d-bidir";
+        stim.raw_text = "Verify reachability from state 0 to state 2.";
+        adi::harness::ResourceBudget b;
+        b.alloc_mode = adi::harness::AllocMode::RECURRENT;
+        b.max_llm_calls = 2;
+        b.max_cycles = 2;
+        const auto res = harness.process_stimulus(stim, b);
+        ADI_CHECK(res.ok);
+        ADI_CHECK(res.cost.llm_calls == 2);
+        ADI_CHECK(res.native_computations.size() == 1);
+        ADI_CHECK(res.native_computations[0].source == "model_directed");
+        ADI_CHECK(res.native_computations[0].op == "bellman_reachability");
+        ADI_CHECK(res.native_computations[0].ok);
+        bool has_sys0_node = false;
+        for (const auto& n : res.graph_ir.nodes) {
+            if (n.kind == "SYSTEM_2_CALLS_SYS0") has_sys0_node = true;
+        }
+        ADI_CHECK(has_sys0_node);
+        ADI_CHECK(prov.last_prompt.find("[System 0 Verified Native Computations]") != std::string::npos);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -808,6 +894,7 @@ int main() {
     test_m2c_identity_projection_loading();
     test_m2c_cross_session_open_question_resolution();
     test_m2c_acp_isolation_gate_and_trusted_parity();
-    std::cout << "test_adi_harness: all 13 suites passed\n";
+    test_m2d_prob014_mixed_compute_and_bidirectional_sys0();
+    std::cout << "test_adi_harness: all 14 suites passed\n";
     return 0;
 }

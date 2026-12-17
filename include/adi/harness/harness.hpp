@@ -7,6 +7,7 @@
 #include "adi/harness/state.hpp"
 #include "adi/harness/stimulus.hpp"
 #include "adi/json.hpp"
+#include "adi/math_faculties.hpp"
 #include "adi/operators.hpp"
 
 #include <cstdint>
@@ -144,6 +145,17 @@ struct CognitiveResidual {
     [[nodiscard]] JsonValue to_json() const;
 };
 
+struct NativeComputation {
+    std::string op{};
+    std::string input_summary{};
+    std::string result_text{};
+    bool ok{false};
+    std::string error_code{};
+    std::string source{"pre_deliberation"};  // "structured_attachment" | "pre_deliberation" | "model_directed"
+
+    [[nodiscard]] JsonValue to_json() const;
+};
+
 struct TurnResult {
     bool ok{true};
     OutcomeKind outcome_kind{OutcomeKind::NO_OP};
@@ -160,6 +172,7 @@ struct TurnResult {
     std::vector<IntellectualQuestion> generated_questions{};
     std::vector<IntellectualQuestion> resolved_questions{};
     std::vector<CognitiveResidual> cognitive_residuals{};
+    std::vector<NativeComputation> native_computations{};
     std::vector<PolicyDecision> authority_decisions{};
     std::vector<JsonValue> external_actions{};
     TurnTrace trace{};

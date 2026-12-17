@@ -157,34 +157,113 @@ std::vector<TypedValue> extract_numbers(std::string_view text) {
     return nums;
 }
 
-// Deterministic inline compute detector for pure math/unit/hash stimuli.
-bool try_native_deterministic_compute(
+bool looks_like_structured_json_or_code(std::string_view text) {
+    if (text.find("```") != std::string_view::npos) return true;
+    const auto lbrace = text.find('{');
+    const auto rbrace = text.rfind('}');
+    if (lbrace != std::string_view::npos && rbrace != std::string_view::npos && rbrace > lbrace) {
+        const std::string_view inner = text.substr(lbrace, rbrace - lbrace + 1);
+        if (inner.find("\":") != std::string_view::npos || inner.find("\": ") != std::string_view::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool has_word_boundary_sha256_request(std::string_view low) {
+    auto is_id_char = [](char c) noexcept {
+        const unsigned char uc = static_cast<unsigned char>(c);
+        return std::isalnum(uc) != 0 || c == '_';
+    };
+    bool found_standalone_token = false;
+    for (std::string_view tok : {"sha256", "sha-256"}) {
+        std::size_t pos = 0;
+        while ((pos = low.find(tok, pos)) != std::string_view::npos) {
+            const bool left_ok = (pos == 0) || !is_id_char(low[pos - 1]);
+            const std::size_t end = pos + tok.size();
+            const bool right_ok = (end >= low.size()) || !is_id_char(low[end]);
+            if (left_ok && right_ok) {
+                found_standalone_token = true;
+                break;
+            }
+            pos = end;
+        }
+        if (found_standalone_token) break;
+    }
+    if (!found_standalone_token) return false;
+    return contains_any(low, {"compute", "calculate", "sha256 of", "sha-256 of", "hash of", "sha256(", "sha-256("});
+}
+
+bool is_standalone_compute_stimulus(
+    std::string_view raw_text,
+    std::string_view low,
+    bool is_structured_attachment) {
+    if (raw_text.size() > 180) return false;
+    if (raw_text.find('\n') != std::string_view::npos) return false;
+    if (raw_text.find(". ") != std::string_view::npos) return false;
+    if (contains_any(low, {
+            "and explain", "explain ", "compare", "hypothesis", "why ", "how ",
+            "what does", "according to", "in our spec", "in the corpus",
+            "against our", "margin", "sla", "design", "structure", "reflect"})) {
+        return false;
+    }
+    (void)is_structured_attachment;
+    return true;
+}
+
+struct ComputeCandidate {
+    bool matched{false};
+    bool standalone_sufficient{false};
+    std::string op{};
+    std::string input_summary{};
+    std::string result_text{};
+    std::string detail{};
+    std::string error_code{};
+    bool ok{false};
+    bool unit_mismatch{false};
+    std::string source{"pre_deliberation"};
+};
+
+// Structural, payload-aware native computation inspector (PROB-014 fix).
+ComputeCandidate inspect_native_computation(
     const Stimulus& stim,
-    std::string& out_text,
-    std::string& out_detail,
     std::uint64_t& compute_ops) {
+    ComputeCandidate cand;
+    const std::string low = to_lower_copy(stim.raw_text);
+
     // 1. Structured compute attachment
     if (const auto* comp_val = stim.attachments.get("compute"); comp_val && comp_val->is_object()) {
         std::string err;
         if (auto req = ComputeRequest::from_json(*comp_val, &err)) {
             ++compute_ops;
             const auto res = CognitiveOperators::compute(*req);
+            cand.matched = true;
+            cand.source = "structured_attachment";
+            cand.op = (req->op == ComputeOp::SHA256) ? "sha256" : (req->op == ComputeOp::MEAN ? "mean" : "compute");
+            cand.input_summary = "structured_compute_attachment";
+            cand.standalone_sufficient = is_standalone_compute_stimulus(stim.raw_text, low, true);
+            cand.ok = res.ok;
+            cand.error_code = res.error_code;
             if (res.ok) {
                 if (req->op == ComputeOp::SHA256) {
-                    out_text = "sha256=" + res.sha256_hex;
+                    cand.result_text = "sha256=" + res.sha256_hex;
                 } else {
-                    out_text = format_double(res.value.as_double()) + " " + res.value.unit;
+                    cand.result_text = format_double(res.value.as_double()) + " " + res.value.unit;
                 }
-                out_detail = "structured_compute_ok";
-                return true;
+                cand.detail = "structured_compute_ok";
+                return cand;
             }
-            out_text = "COMPUTE_REJECTED (" + res.error_code + "): " + res.detail;
-            out_detail = "structured_compute_rejected:" + res.error_code;
-            return true;
+            cand.unit_mismatch = (res.error_code == "unit_mismatch");
+            cand.result_text = "COMPUTE_REJECTED (" + res.error_code + "): " + res.detail;
+            cand.detail = "structured_compute_rejected:" + res.error_code;
+            return cand;
         }
     }
 
-    const std::string low = to_lower_copy(stim.raw_text);
+    // Incidental terminology guard: never match inline expressions inside pasted JSON or code blocks
+    if (looks_like_structured_json_or_code(stim.raw_text)) {
+        return cand;
+    }
 
     // 2. Incompatible unit addition check (e.g., "10 ms + 5 MB")
     if (const auto parsed = parse_unit_addition(stim.raw_text)) {
@@ -193,18 +272,25 @@ bool try_native_deterministic_compute(
         req.operands = {TypedValue{parsed->a, parsed->ua, 4}, TypedValue{parsed->b, parsed->ub, 4}};
         ++compute_ops;
         const auto res = CognitiveOperators::compute(req);
+        cand.matched = true;
+        cand.op = "add";
+        cand.input_summary = format_double(parsed->a) + " " + parsed->ua + " + " + format_double(parsed->b) + " " + parsed->ub;
+        cand.standalone_sufficient = is_standalone_compute_stimulus(stim.raw_text, low, false);
+        cand.ok = res.ok;
+        cand.error_code = res.error_code;
         if (!res.ok) {
-            out_text = "Cannot add incompatible units '" + parsed->ua + "' and '" + parsed->ub + "' (" + res.error_code + ": " + res.detail + ").";
-            out_detail = "native_unit_mismatch_caught";
-            return true;
+            cand.unit_mismatch = true;
+            cand.result_text = "Cannot add incompatible units '" + parsed->ua + "' and '" + parsed->ub + "' (" + res.error_code + ": " + res.detail + ").";
+            cand.detail = "native_unit_mismatch_caught";
+            return cand;
         }
-        out_text = format_double(res.value.as_double()) + " " + res.value.unit;
-        out_detail = "native_unit_add_ok";
-        return true;
+        cand.result_text = format_double(res.value.as_double()) + " " + res.value.unit;
+        cand.detail = "native_unit_add_ok";
+        return cand;
     }
 
-    // 3. Explicit SHA-256 of backticked or quoted string
-    if (low.find("sha256") != std::string::npos || low.find("sha-256") != std::string::npos) {
+    // 3. Explicit SHA-256 of backticked or quoted string with word boundary + compute request intent
+    if (has_word_boundary_sha256_request(low)) {
         if (const auto payload = extract_quoted_payload(stim.raw_text)) {
             ComputeRequest req;
             req.op = ComputeOp::SHA256;
@@ -212,14 +298,19 @@ bool try_native_deterministic_compute(
             ++compute_ops;
             const auto res = CognitiveOperators::compute(req);
             if (res.ok) {
-                out_text = "SHA-256(\"" + *payload + "\") = " + res.sha256_hex;
-                out_detail = "native_sha256_ok";
-                return true;
+                cand.matched = true;
+                cand.op = "sha256";
+                cand.input_summary = *payload;
+                cand.standalone_sufficient = is_standalone_compute_stimulus(stim.raw_text, low, false);
+                cand.ok = true;
+                cand.result_text = "SHA-256(\"" + *payload + "\") = " + res.sha256_hex;
+                cand.detail = "native_sha256_ok";
+                return cand;
             }
         }
     }
 
-    // 4. Mean/average of explicit numeric list
+    // 4. Mean/average/sum of explicit numeric list
     if (contains_any(low, {"mean of", "average of", "sum of"})) {
         std::vector<TypedValue> nums = extract_numbers(stim.raw_text);
         if (nums.size() >= 2) {
@@ -229,14 +320,19 @@ bool try_native_deterministic_compute(
             ++compute_ops;
             const auto res = CognitiveOperators::compute(req);
             if (res.ok) {
-                out_text = std::string(req.op == ComputeOp::ADD ? "sum=" : "mean=") + format_double(res.value.as_double());
-                out_detail = "native_numeric_compute_ok";
-                return true;
+                cand.matched = true;
+                cand.op = (req.op == ComputeOp::ADD) ? "add" : "mean";
+                cand.input_summary = std::to_string(req.operands.size()) + " operands";
+                cand.standalone_sufficient = is_standalone_compute_stimulus(stim.raw_text, low, false);
+                cand.ok = true;
+                cand.result_text = std::string(req.op == ComputeOp::ADD ? "sum=" : "mean=") + format_double(res.value.as_double());
+                cand.detail = "native_numeric_compute_ok";
+                return cand;
             }
         }
     }
 
-    return false;
+    return cand;
 }
 
 bool needs_corpus_grounding(const Stimulus& stim, StimulusKind kind, const KnowledgeIndex& index) {
@@ -273,6 +369,7 @@ struct ParsedFeedbackDirective {
     std::string directive{};
     std::string query{};
     bool include_superseded{false};
+    JsonValue params{nullptr};
 };
 
 std::string trim_ascii(std::string_view sv) {
@@ -326,10 +423,23 @@ std::optional<ParsedFeedbackDirective> parse_feedback_directive(std::string_view
             const std::string query = trim_ascii(parsed->get_string("query", ""));
             if (!query.empty()) {
                 if (action == "need_evidence") {
-                    return ParsedFeedbackDirective{"NEED_EVIDENCE", query, false};
+                    return ParsedFeedbackDirective{"NEED_EVIDENCE", query, false, JsonValue(nullptr)};
                 }
                 if (action == "contradiction_check") {
-                    return ParsedFeedbackDirective{"CONTRADICTION_CHECK", query, true};
+                    return ParsedFeedbackDirective{"CONTRADICTION_CHECK", query, true, JsonValue(nullptr)};
+                }
+            }
+            if (action == "native_compute") {
+                return ParsedFeedbackDirective{"NATIVE_COMPUTE", "", false, *parsed};
+            }
+            if (action == "bellman_reachability") {
+                if (const auto* p = parsed->get("params"); p && p->is_object()) {
+                    return ParsedFeedbackDirective{"BELLMAN_REACHABILITY", "", false, *p};
+                }
+            }
+            if (action == "iterative_correct") {
+                if (const auto* p = parsed->get("params"); p && p->is_object()) {
+                    return ParsedFeedbackDirective{"ITERATIVE_CORRECT", "", false, *p};
                 }
             }
         }
@@ -442,6 +552,15 @@ std::string build_provider_prompt(
     if (has_open_q) {
         prompt_oss << oq_oss.str() << "\n";
     }
+    if (!result.native_computations.empty()) {
+        prompt_oss << "[System 0 Verified Native Computations]:\n";
+        for (const auto& nc : result.native_computations) {
+            prompt_oss << "- op=" << nc.op << " | source=" << nc.source
+                       << " | ok=" << (nc.ok ? "true" : "false")
+                       << " | result=" << nc.result_text << "\n";
+        }
+        prompt_oss << "\n";
+    }
     if (!result.cognitive_residuals.empty()) {
         prompt_oss << "[Cognitive Residuals]:\n";
         for (const auto& res : result.cognitive_residuals) {
@@ -456,7 +575,7 @@ std::string build_provider_prompt(
         prompt_oss << "[Analytical Focus]: Surface interacting constraints, unasked implications, and a testable hypothesis + null hypothesis.\n\n";
     }
     if (recurrent_cycle1) {
-        prompt_oss << "[Recurrent Evidence Protocol]: If the provided evidence is insufficient or contradicted by a missing record, reply with [NEED_EVIDENCE: <concise search query>] or [CONTRADICTION_CHECK: <concise search query>] (or JSON {\"action\":\"need_evidence\",\"query\":\"...\"}) so one bounded follow-up retrieval can run; otherwise answer completely.\n\n";
+        prompt_oss << "[Recurrent Evidence Protocol]: If the provided evidence is insufficient or contradicted by a missing record, reply with [NEED_EVIDENCE: <concise search query>] or [CONTRADICTION_CHECK: <concise search query>] (or JSON {\"action\":\"need_evidence\",\"query\":\"...\"}; optional native calls: {\"action\":\"native_compute\",...}, {\"action\":\"bellman_reachability\",\"params\":...}, {\"action\":\"iterative_correct\",\"params\":...}) so one bounded follow-up can run; otherwise answer completely.\n\n";
     }
     prompt_oss << "User Stimulus:\n" << stim.raw_text;
     return prompt_oss.str();
@@ -614,6 +733,17 @@ JsonValue CognitiveResidual::to_json() const {
     return JsonValue(std::move(obj));
 }
 
+JsonValue NativeComputation::to_json() const {
+    JsonObject obj;
+    obj["op"] = JsonValue(op);
+    obj["input_summary"] = JsonValue(input_summary);
+    obj["result_text"] = JsonValue(result_text);
+    obj["ok"] = JsonValue(ok);
+    obj["error_code"] = JsonValue(error_code);
+    obj["source"] = JsonValue(source);
+    return JsonValue(std::move(obj));
+}
+
 JsonValue TurnResult::to_json() const {
     JsonObject obj;
     obj["ok"] = JsonValue(ok);
@@ -641,6 +771,9 @@ JsonValue TurnResult::to_json() const {
     JsonArray cres;
     for (const auto& r : cognitive_residuals) cres.push_back(r.to_json());
     obj["cognitive_residuals"] = JsonValue(std::move(cres));
+    JsonArray ncs;
+    for (const auto& nc : native_computations) ncs.push_back(nc.to_json());
+    obj["native_computations"] = JsonValue(std::move(ncs));
     JsonArray decs;
     for (const auto& d : authority_decisions) decs.push_back(d.to_json());
     obj["authority_decisions"] = JsonValue(std::move(decs));
@@ -746,28 +879,45 @@ TurnResult CognitiveHarness::process_stimulus(const Stimulus& stim, const Resour
         return result;
     }
 
-    // 3. Pure deterministic computation / unit-mismatch check -> resolves natively with 0 LLM calls
-    std::string comp_text;
-    std::string comp_detail;
-    if (try_native_deterministic_compute(stim, comp_text, comp_detail, result.cost.compute_ops)) {
-        const bool unit_rejected = comp_detail.find("unit_mismatch") != std::string::npos;
-        result.outcome_kind = unit_rejected ? OutcomeKind::PREMISE_CHALLENGE : OutcomeKind::EXACT_COMPUTATION;
-        result.proposal.outcome_kind = result.outcome_kind;
-        result.proposal.selected_faculties = {FacultyOp::EXACT_COMPUTE};
-        if (unit_rejected) {
-            result.premise_check.false_premise_detected = true;
-            result.premise_check.flags.push_back("unit_mismatch");
-            result.premise_check.detail = comp_text;
-            result.proposal.selected_faculties.push_back(FacultyOp::PREMISE_CHECK);
+    // 3. Structural native computation inspection: standalone resolves directly (0 LLM calls),
+    //    mixed/non-standalone records NativeComputation and proceeds to System 2 deliberation.
+    const ComputeCandidate comp_cand = inspect_native_computation(stim, result.cost.compute_ops);
+    if (comp_cand.matched) {
+        result.native_computations.push_back(NativeComputation{
+            comp_cand.op,
+            comp_cand.input_summary,
+            comp_cand.result_text,
+            comp_cand.ok,
+            comp_cand.error_code,
+            comp_cand.source});
+        if (comp_cand.unit_mismatch) {
             result.cognitive_residuals.push_back(CognitiveResidual{"logical", "unit_mismatch", {}});
         }
-        result.proposal.skipped_faculties = {"SELECTIVE_RETRIEVE", "PROVIDER_INFER", "EXTERNAL_ACTION"};
-        result.trace.skipped_ops = result.proposal.skipped_faculties;
-        result.trace.executed_ops.push_back(TraceNode{"n1", FacultyOp::EXACT_COMPUTE, "executed", comp_detail, stim_hash, Sha256::hash_hex(comp_text)});
-        result.response_text = comp_text;
-        result.graph_ir.stop_reason = StopReason::DETERMINISTIC_RESOLVED;
-        result.cost.wall_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        return result;
+        result.trace.executed_ops.push_back(TraceNode{
+            "n_comp",
+            FacultyOp::EXACT_COMPUTE,
+            "executed",
+            comp_cand.detail,
+            stim_hash,
+            Sha256::hash_hex(comp_cand.result_text)});
+        result.proposal.selected_faculties.push_back(FacultyOp::EXACT_COMPUTE);
+
+        if (comp_cand.standalone_sufficient) {
+            result.outcome_kind = comp_cand.unit_mismatch ? OutcomeKind::PREMISE_CHALLENGE : OutcomeKind::EXACT_COMPUTATION;
+            result.proposal.outcome_kind = result.outcome_kind;
+            if (comp_cand.unit_mismatch) {
+                result.premise_check.false_premise_detected = true;
+                result.premise_check.flags.push_back("unit_mismatch");
+                result.premise_check.detail = comp_cand.result_text;
+                result.proposal.selected_faculties.push_back(FacultyOp::PREMISE_CHECK);
+            }
+            result.proposal.skipped_faculties = {"SELECTIVE_RETRIEVE", "PROVIDER_INFER", "EXTERNAL_ACTION"};
+            result.trace.skipped_ops = result.proposal.skipped_faculties;
+            result.response_text = comp_cand.result_text;
+            result.graph_ir.stop_reason = StopReason::DETERMINISTIC_RESOLVED;
+            result.cost.wall_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            return result;
+        }
     }
 
     // 4. Explicit external action / host mutation request -> strictly gated by AuthorityGate
@@ -1128,61 +1278,126 @@ TurnResult CognitiveHarness::process_stimulus(const Stimulus& stim, const Resour
 
     if (recurrent_enabled) {
         if (const auto fb_dir = parse_feedback_directive(presp1.output_text)) {
-            const ContextProjection followup_proj = index_.select(
-                fb_dir->query,
-                budget.max_retrieval_docs,
-                budget.max_context_chars,
-                fb_dir->include_superseded);
-            ++result.cost.retrieval_calls;
-
-            const std::size_t added = merge_context_projection(
-                result.context_projection,
-                followup_proj,
-                budget.max_context_chars);
-
-            DeliberativeFeedback fb;
-            fb.cycle = 1;
-            fb.directive = fb_dir->directive;
-            fb.query = fb_dir->query;
-            fb.include_superseded = fb_dir->include_superseded;
-            fb.new_docs_added = added;
-            fb.detail = added > 0
-                ? ("merged_" + std::to_string(added) + "_new_docs")
-                : "no_new_evidence_found";
-            result.feedback_events.push_back(fb);
-            result.graph_ir.nodes.push_back(EpisodeNode{
-                "g_fb1", "DELIBERATIVE_FEEDBACK", 1, "executed", fb.detail});
-            result.graph_ir.edges.push_back(EpisodeEdge{
-                "g_llm1", "g_fb1", "requests_evidence", 1});
-
-            if (added == 0) {
-                result.cognitive_residuals.push_back(CognitiveResidual{
-                    "evidence",
-                    "follow_up_query_returned_zero_new_docs",
-                    {fb_dir->query}});
-                if (result.cost.llm_calls >= budget.max_llm_calls) {
-                    result.graph_ir.stop_reason = StopReason::BUDGET_EXHAUSTED;
-                    result.response_text = presp1.output_text;
-                    state_.continuation.completed_turns.push_back(TurnSummary{
-                        stim.stimulus_id,
-                        to_string(result.outcome_kind),
-                        stim_hash,
-                        utc_now_iso()});
-                    result.cost.wall_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-                    return result;
+            std::size_t added = 0;
+            std::string fb_node_id = "g_fb1";
+            if (fb_dir->directive == "NATIVE_COMPUTE" ||
+                fb_dir->directive == "BELLMAN_REACHABILITY" ||
+                fb_dir->directive == "ITERATIVE_CORRECT") {
+                fb_node_id = "g_sys0_call1";
+                NativeComputation nc;
+                nc.source = "model_directed";
+                ++result.cost.compute_ops;
+                if (fb_dir->directive == "NATIVE_COMPUTE") {
+                    nc.op = fb_dir->params.get_string("op", "compute");
+                    nc.input_summary = "model_directed_compute";
+                    std::string cerr;
+                    if (auto creq = ComputeRequest::from_json(fb_dir->params, &cerr)) {
+                        const auto cres = CognitiveOperators::compute(*creq);
+                        nc.ok = cres.ok;
+                        nc.error_code = cres.error_code;
+                        if (cres.ok) {
+                            nc.result_text = (creq->op == ComputeOp::SHA256)
+                                ? ("sha256=" + cres.sha256_hex)
+                                : (format_double(cres.value.as_double()) + " " + cres.value.unit);
+                        } else {
+                            nc.result_text = "COMPUTE_REJECTED (" + cres.error_code + "): " + cres.detail;
+                        }
+                    } else {
+                        nc.ok = false;
+                        nc.error_code = "invalid_request";
+                        nc.result_text = cerr;
+                    }
+                } else if (fb_dir->directive == "BELLMAN_REACHABILITY") {
+                    nc.op = "bellman_reachability";
+                    nc.input_summary = "model_directed_bellman";
+                    std::string berr;
+                    if (auto breq = BellmanRequest::from_json(fb_dir->params, &berr)) {
+                        const auto bres = BellmanReachabilitySolver::solve(*breq);
+                        nc.ok = bres.ok;
+                        nc.error_code = bres.error;
+                        nc.result_text = bres.to_json().dump(false);
+                    } else {
+                        nc.ok = false;
+                        nc.error_code = "invalid_request";
+                        nc.result_text = berr;
+                    }
+                } else {
+                    nc.op = "iterative_correct";
+                    nc.input_summary = "model_directed_iterative_correct";
+                    std::string ierr;
+                    if (auto ireq = IterativeCorrectorRequest::from_json(fb_dir->params, &ierr)) {
+                        const auto ires = IterativeCorrector::solve(*ireq);
+                        nc.ok = ires.ok;
+                        nc.error_code = ires.error;
+                        nc.result_text = ires.to_json().dump(false);
+                    } else {
+                        nc.ok = false;
+                        nc.error_code = "invalid_request";
+                        nc.result_text = ierr;
+                    }
                 }
-            }
+                result.native_computations.push_back(nc);
+                result.graph_ir.nodes.push_back(EpisodeNode{
+                    fb_node_id, "SYSTEM_2_CALLS_SYS0", 1, nc.ok ? "executed" : "error", nc.op + ":" + nc.result_text});
+                result.graph_ir.edges.push_back(EpisodeEdge{
+                    "g_llm1", fb_node_id, "invokes_sys0", 1});
+            } else {
+                const ContextProjection followup_proj = index_.select(
+                    fb_dir->query,
+                    budget.max_retrieval_docs,
+                    budget.max_context_chars,
+                    fb_dir->include_superseded);
+                ++result.cost.retrieval_calls;
 
-            if (fb_dir->include_superseded) {
-                if (const auto conflict = index_.detect_superseded_premise(fb_dir->query)) {
-                    result.premise_check.false_premise_detected = true;
-                    result.premise_check.flags.push_back("superseded_premise_conflict");
-                    result.premise_check.evidence_refs.push_back(
-                        conflict->superseded_doc + (conflict->current_doc.empty() ? "" : " -> " + conflict->current_doc));
-                    result.outcome_kind = OutcomeKind::PREMISE_CHALLENGE;
-                    result.proposal.outcome_kind = OutcomeKind::PREMISE_CHALLENGE;
+                added = merge_context_projection(
+                    result.context_projection,
+                    followup_proj,
+                    budget.max_context_chars);
+
+                DeliberativeFeedback fb;
+                fb.cycle = 1;
+                fb.directive = fb_dir->directive;
+                fb.query = fb_dir->query;
+                fb.include_superseded = fb_dir->include_superseded;
+                fb.new_docs_added = added;
+                fb.detail = added > 0
+                    ? ("merged_" + std::to_string(added) + "_new_docs")
+                    : "no_new_evidence_found";
+                result.feedback_events.push_back(fb);
+                result.graph_ir.nodes.push_back(EpisodeNode{
+                    fb_node_id, "DELIBERATIVE_FEEDBACK", 1, "executed", fb.detail});
+                result.graph_ir.edges.push_back(EpisodeEdge{
+                    "g_llm1", fb_node_id, "requests_evidence", 1});
+
+                if (added == 0) {
                     result.cognitive_residuals.push_back(CognitiveResidual{
-                        "knowledge", "superseded_premise_conflict", result.premise_check.evidence_refs});
+                        "evidence",
+                        "follow_up_query_returned_zero_new_docs",
+                        {fb_dir->query}});
+                    if (result.cost.llm_calls >= budget.max_llm_calls) {
+                        result.graph_ir.stop_reason = StopReason::BUDGET_EXHAUSTED;
+                        result.response_text = presp1.output_text;
+                        state_.continuation.completed_turns.push_back(TurnSummary{
+                            stim.stimulus_id,
+                            to_string(result.outcome_kind),
+                            stim_hash,
+                            utc_now_iso()});
+                        result.cost.wall_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                        return result;
+                    }
+                }
+
+                if (fb_dir->include_superseded) {
+                    if (const auto conflict = index_.detect_superseded_premise(fb_dir->query)) {
+                        result.premise_check.false_premise_detected = true;
+                        result.premise_check.flags.push_back("superseded_premise_conflict");
+                        result.premise_check.evidence_refs.push_back(
+                            conflict->superseded_doc + (conflict->current_doc.empty() ? "" : " -> " + conflict->current_doc));
+                        result.outcome_kind = OutcomeKind::PREMISE_CHALLENGE;
+                        result.proposal.outcome_kind = OutcomeKind::PREMISE_CHALLENGE;
+                        result.cognitive_residuals.push_back(CognitiveResidual{
+                            "knowledge", "superseded_premise_conflict", result.premise_check.evidence_refs});
+                    }
                 }
             }
 
@@ -1191,7 +1406,7 @@ TurnResult CognitiveHarness::process_stimulus(const Stimulus& stim, const Resour
             const ProviderResponse presp2 = invoke_provider_cycle(2, prompt2);
             result.graph_ir.cycles_executed = 2;
             result.graph_ir.edges.push_back(EpisodeEdge{
-                "g_fb1", "g_llm2", "feeds", 2});
+                fb_node_id, "g_llm2", "feeds", 2});
 
             if (!presp2.ok) {
                 result.ok = false;
