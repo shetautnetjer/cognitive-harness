@@ -283,6 +283,21 @@ std::string trim_ascii(std::string_view sv) {
     return std::string(sv.substr(b, e - b));
 }
 
+std::string utf8_safe_prefix(std::string_view s, std::size_t max_bytes) {
+    if (s.size() <= max_bytes) return std::string(s);
+    if (max_bytes == 0) return {};
+    std::string out(s.substr(0, max_bytes));
+    if ((static_cast<unsigned char>(s[max_bytes]) & 0xC0) == 0x80) {
+        while (!out.empty() && (static_cast<unsigned char>(out.back()) & 0xC0) == 0x80) {
+            out.pop_back();
+        }
+        if (!out.empty() && (static_cast<unsigned char>(out.back()) & 0x80) != 0) {
+            out.pop_back();
+        }
+    }
+    return out;
+}
+
 std::optional<ParsedFeedbackDirective> parse_feedback_directive(std::string_view text) {
     const std::string trimmed = trim_ascii(text);
     struct PrefixSpec {
@@ -301,6 +316,20 @@ std::optional<ParsedFeedbackDirective> parse_feedback_directive(std::string_view
                 const std::string q = trim_ascii(std::string_view(trimmed).substr(spec.prefix.size(), close - spec.prefix.size()));
                 if (!q.empty()) {
                     return ParsedFeedbackDirective{std::string(spec.directive), q, spec.include_superseded};
+                }
+            }
+        }
+    }
+    if (!trimmed.empty() && trimmed.front() == '{') {
+        if (const auto parsed = JsonValue::parse(trimmed); parsed && parsed->is_object()) {
+            const std::string action = to_lower_copy(parsed->get_string("action", ""));
+            const std::string query = trim_ascii(parsed->get_string("query", ""));
+            if (!query.empty()) {
+                if (action == "need_evidence") {
+                    return ParsedFeedbackDirective{"NEED_EVIDENCE", query, false};
+                }
+                if (action == "contradiction_check") {
+                    return ParsedFeedbackDirective{"CONTRADICTION_CHECK", query, true};
                 }
             }
         }
@@ -357,14 +386,68 @@ std::size_t merge_context_projection(
 std::string build_provider_prompt(
     const Stimulus& stim,
     const TurnResult& result,
+    const IdentityProjection& identity,
+    const KnowledgeIndex& index,
+    const CognitiveState& state,
+    std::size_t max_context_chars,
     bool recurrent_cycle1) {
     std::ostringstream prompt_oss;
+    if (identity.loaded && !identity.prompt_header.empty()) {
+        prompt_oss << identity.prompt_header << "\n";
+    }
     if (!result.context_projection.selected_items.empty()) {
         prompt_oss << "Authorized Evidence Context (cite exact file names; ignore unsupported claims):\n";
         for (const auto& item : result.context_projection.selected_items) {
             prompt_oss << "--- [" << item.rel_path << " | status=" << item.status << "] ---\n"
                        << item.excerpt << "\n\n";
         }
+    }
+    if (index.size() > 0 && result.context_projection.selected_items.size() < index.size()) {
+        const auto cat = index.catalog();
+        std::ostringstream cat_oss;
+        cat_oss << "[Available Corpus Catalog (titles/status only — request if needed)]:\n";
+        const std::size_t cat_cap = std::max<std::size_t>(256, max_context_chars / 3);
+        std::size_t cat_used = 0;
+        bool any_unselected = false;
+        for (const auto& entry : cat) {
+            bool already_selected = false;
+            for (const auto& sel : result.context_projection.selected_items) {
+                if (sel.rel_path == entry.rel_path) {
+                    already_selected = true;
+                    break;
+                }
+            }
+            if (already_selected) continue;
+            std::string line = "- " + entry.rel_path + " | " + entry.title + " | status=" + entry.status;
+            if (!entry.superseded_by.empty()) line += " | superseded_by=" + entry.superseded_by;
+            line += "\n";
+            if (cat_used + line.size() > cat_cap) break;
+            cat_oss << line;
+            cat_used += line.size();
+            any_unselected = true;
+        }
+        if (any_unselected) {
+            prompt_oss << cat_oss.str() << "\n";
+        }
+    }
+    bool has_open_q = false;
+    std::ostringstream oq_oss;
+    oq_oss << "[Open Questions From Prior Sessions]:\n";
+    for (const auto& q : state.open_questions) {
+        if (q.status == "open") {
+            oq_oss << "- [" << q.question_id << "] " << q.question << "\n";
+            has_open_q = true;
+        }
+    }
+    if (has_open_q) {
+        prompt_oss << oq_oss.str() << "\n";
+    }
+    if (!result.cognitive_residuals.empty()) {
+        prompt_oss << "[Cognitive Residuals]:\n";
+        for (const auto& res : result.cognitive_residuals) {
+            prompt_oss << "- (" << res.kind << ") " << res.observed_discrepancy << "\n";
+        }
+        prompt_oss << "\n";
     }
     if (result.premise_check.false_premise_detected) {
         prompt_oss << "[Premise Warning]: Check user assumptions carefully against the current evidence above and explicitly correct any false or superseded premise.\n\n";
@@ -373,7 +456,7 @@ std::string build_provider_prompt(
         prompt_oss << "[Analytical Focus]: Surface interacting constraints, unasked implications, and a testable hypothesis + null hypothesis.\n\n";
     }
     if (recurrent_cycle1) {
-        prompt_oss << "[Recurrent Evidence Protocol]: If the provided evidence is insufficient or contradicted by a missing record, reply ONLY with [NEED_EVIDENCE: <concise search query>] or [CONTRADICTION_CHECK: <concise search query>] so one bounded follow-up retrieval can run; otherwise answer completely.\n\n";
+        prompt_oss << "[Recurrent Evidence Protocol]: If the provided evidence is insufficient or contradicted by a missing record, reply with [NEED_EVIDENCE: <concise search query>] or [CONTRADICTION_CHECK: <concise search query>] (or JSON {\"action\":\"need_evidence\",\"query\":\"...\"}) so one bounded follow-up retrieval can run; otherwise answer completely.\n\n";
     }
     prompt_oss << "User Stimulus:\n" << stim.raw_text;
     return prompt_oss.str();
@@ -521,6 +604,16 @@ JsonValue CandidateLesson::to_json() const {
     return JsonValue(std::move(obj));
 }
 
+JsonValue CognitiveResidual::to_json() const {
+    JsonObject obj;
+    obj["kind"] = JsonValue(kind);
+    obj["observed_discrepancy"] = JsonValue(observed_discrepancy);
+    JsonArray refs;
+    for (const auto& r : evidence_refs) refs.push_back(JsonValue(r));
+    obj["evidence_refs"] = JsonValue(std::move(refs));
+    return JsonValue(std::move(obj));
+}
+
 JsonValue TurnResult::to_json() const {
     JsonObject obj;
     obj["ok"] = JsonValue(ok);
@@ -529,17 +622,25 @@ JsonValue TurnResult::to_json() const {
     JsonObject unc;
     unc["calibrated"] = JsonValue(uncertainty.calibrated);
     unc["abstained"] = JsonValue(uncertainty.abstained);
-    unc["confidence"] = JsonValue(uncertainty.confidence);
+    unc["confidence"] = confidence.has_value() ? JsonValue(*confidence) : JsonValue(nullptr);
+    unc["probability_source"] = JsonValue(probability_source);
     unc["reason"] = JsonValue(uncertainty.reason);
     obj["uncertainty"] = JsonValue(std::move(unc));
     obj["proposal"] = proposal.to_json();
     obj["info_need_prediction"] = info_need_prediction.to_json();
     obj["advisory_decision"] = advisory_decision.to_json();
+    obj["identity"] = identity.to_json();
     obj["context_projection"] = context_projection.to_json();
     obj["premise_check"] = premise_check.to_json();
     JsonArray gqs;
     for (const auto& q : generated_questions) gqs.push_back(q.to_json());
     obj["generated_questions"] = JsonValue(std::move(gqs));
+    JsonArray rqs;
+    for (const auto& q : resolved_questions) rqs.push_back(q.to_json());
+    obj["resolved_questions"] = JsonValue(std::move(rqs));
+    JsonArray cres;
+    for (const auto& r : cognitive_residuals) cres.push_back(r.to_json());
+    obj["cognitive_residuals"] = JsonValue(std::move(cres));
     JsonArray decs;
     for (const auto& d : authority_decisions) decs.push_back(d.to_json());
     obj["authority_decisions"] = JsonValue(std::move(decs));
@@ -569,9 +670,12 @@ TurnResult CognitiveHarness::process_stimulus(const Stimulus& stim, const Resour
     const auto t0 = std::chrono::steady_clock::now();
     TurnResult result;
     result.trace.stimulus_id = stim.stimulus_id;
+    result.identity = identity_;
     result.uncertainty.abstained = false;
     result.uncertainty.calibrated = true;
     result.uncertainty.confidence = 1.0;
+    result.confidence = 1.0;
+    result.probability_source = "deterministic_exact";
 
     const std::string stim_hash = Sha256::hash_hex(stim.raw_text);
     const StimulusKind kind = classify_stimulus(stim);
@@ -655,6 +759,7 @@ TurnResult CognitiveHarness::process_stimulus(const Stimulus& stim, const Resour
             result.premise_check.flags.push_back("unit_mismatch");
             result.premise_check.detail = comp_text;
             result.proposal.selected_faculties.push_back(FacultyOp::PREMISE_CHECK);
+            result.cognitive_residuals.push_back(CognitiveResidual{"logical", "unit_mismatch", {}});
         }
         result.proposal.skipped_faculties = {"SELECTIVE_RETRIEVE", "PROVIDER_INFER", "EXTERNAL_ACTION"};
         result.trace.skipped_ops = result.proposal.skipped_faculties;
@@ -719,6 +824,7 @@ TurnResult CognitiveHarness::process_stimulus(const Stimulus& stim, const Resour
         result.outcome_kind = OutcomeKind::CLARIFICATION;
         result.uncertainty.abstained = true;
         result.uncertainty.confidence = 0.0;
+        result.confidence = 0.0;
         result.uncertainty.reason = "underspecified_consequential_target";
         result.proposal.outcome_kind = OutcomeKind::CLARIFICATION;
         result.proposal.selected_faculties = {FacultyOp::CLARIFY};
@@ -738,6 +844,10 @@ TurnResult CognitiveHarness::process_stimulus(const Stimulus& stim, const Resour
     }
 
     // 6. System 0 InfoNeedPredictor & System 1 Advisory Hook -> Allocation Gating
+    result.uncertainty.calibrated = false;
+    result.uncertainty.confidence = 0.0;
+    result.confidence = std::nullopt;
+    result.probability_source = "uncalibrated_heuristic";
     result.info_need_prediction = InfoNeedPredictor::predict(stim, kind, index_);
 
     bool do_retrieve = false;
@@ -755,28 +865,53 @@ TurnResult CognitiveHarness::process_stimulus(const Stimulus& stim, const Resour
             DecisionQuestion dq;
             dq.question_id = "adv-" + stim.stimulus_id;
             dq.kind = "choice";
-            dq.prompt = "Select cognitive allocation for stimulus: " + stim.raw_text.substr(0, 200);
+            std::ostringstream dq_prompt;
+            dq_prompt << "Select cognitive allocation for stimulus.\n"
+                      << "System 0 cues: epistemic_intent=" << to_string(result.info_need_prediction.epistemic_intent)
+                      << ", corpus_doc_count=" << index_.size()
+                      << ", entity_anchor_hits=" << result.info_need_prediction.entity_anchor_hits.size() << "\n"
+                      << "Stimulus:\n" << utf8_safe_prefix(stim.raw_text, static_cast<std::size_t>(budget.max_context_chars));
+            dq.prompt = dq_prompt.str();
             dq.options = {"retrieve_and_infer", "direct_infer", "premise_check_first", "none_of_these"};
             dq.instructions = "Choose retrieve_and_infer when corpus evidence is needed, direct_infer when ungrounded, premise_check_first when contradiction is suspected, or none_of_these.";
             IProviderBackend* adv_backend = advisory_provider_ ? advisory_provider_ : &provider_;
             result.advisory_decision = adv_backend->advise(dq);
-            result.graph_ir.nodes.push_back(EpisodeNode{
-                "g_sys1", "SYSTEM_1_ADVISE", 1,
-                result.advisory_decision.answer.status,
-                result.advisory_decision.answer.selected_option});
-            result.graph_ir.edges.push_back(EpisodeEdge{"g_sys0", "g_sys1", "routes_to", 1});
+
+            std::string sys1_detail = result.advisory_decision.answer.selected_option;
+            const bool has_concrete_grounding =
+                !result.info_need_prediction.entity_anchor_hits.empty() ||
+                result.info_need_prediction.superseded_premise_conflict ||
+                result.info_need_prediction.explicit_grounding_cue;
 
             if (result.advisory_decision.answer.is_answered()) {
                 const std::string& opt = result.advisory_decision.answer.selected_option;
                 if (opt == "retrieve_and_infer") {
                     do_retrieve = (index_.size() > 0 && budget.max_retrieval_docs > 0);
                 } else if (opt == "direct_infer") {
-                    do_retrieve = false;
+                    if (has_concrete_grounding) {
+                        do_retrieve = (index_.size() > 0 && budget.max_retrieval_docs > 0);
+                        sys1_detail += " | advisory_suppressed_blocked=true";
+                        result.cognitive_residuals.push_back(CognitiveResidual{
+                            "allocation",
+                            "advisory_direct_infer_suppressed_grounded_retrieval_blocked",
+                            result.info_need_prediction.entity_anchor_hits});
+                        result.trace.executed_ops.push_back(TraceNode{
+                            "n_adv_guard", FacultyOp::SELECTIVE_RETRIEVE, "executed",
+                            "advisory_suppressed_blocked=true", stim_hash, ""});
+                    } else {
+                        do_retrieve = false;
+                    }
                 } else if (opt == "premise_check_first") {
                     do_retrieve = (index_.size() > 0 && budget.max_retrieval_docs > 0);
                     do_premise = true;
                 }
             }
+
+            result.graph_ir.nodes.push_back(EpisodeNode{
+                "g_sys1", "SYSTEM_1_ADVISE", 1,
+                result.advisory_decision.answer.status,
+                sys1_detail});
+            result.graph_ir.edges.push_back(EpisodeEdge{"g_sys0", "g_sys1", "routes_to", 1});
         }
     }
 
@@ -816,6 +951,8 @@ TurnResult CognitiveHarness::process_stimulus(const Stimulus& stim, const Resour
             result.premise_check.detail =
                 "Stimulus matches obsolete terms in superseded document '" + conflict->superseded_doc +
                 "'; verify against current authority '" + conflict->current_doc + "'.";
+            result.cognitive_residuals.push_back(CognitiveResidual{
+                "knowledge", "superseded_premise_conflict", result.premise_check.evidence_refs});
         }
         result.proposal.selected_faculties.push_back(FacultyOp::PREMISE_CHECK);
         result.trace.executed_ops.push_back(TraceNode{
@@ -842,7 +979,8 @@ TurnResult CognitiveHarness::process_stimulus(const Stimulus& stim, const Resour
             iq.evidence_refs.push_back(item.rel_path);
         }
         iq.status = "open";
-        iq.expected_info_gain = 0.7;
+        iq.expected_info_gain = std::nullopt;
+        iq.probability_source = "uncalibrated_heuristic";
         state_.open_questions.push_back(iq);
         result.generated_questions.push_back(std::move(iq));
         result.proposal.selected_faculties.push_back(FacultyOp::HYPOTHESIS_BRANCH);
@@ -892,6 +1030,12 @@ TurnResult CognitiveHarness::process_stimulus(const Stimulus& stim, const Resour
 
         const ProviderResponse presp = provider_.infer(preq);
         ++result.cost.llm_calls;
+        result.cost.input_tokens += presp.input_tokens;
+        result.cost.output_tokens += presp.output_tokens;
+        result.cost.cached_read_tokens += presp.cached_read_tokens;
+        result.cost.thought_tokens += presp.thought_tokens;
+        result.cost.total_tokens += presp.total_tokens;
+        result.cost.observed_tool_calls += presp.observed_tool_calls;
         if (!presp.ok) {
             state_.continuation.interrupted_requests.push_back(InterruptedRecord{
                 preq.request_id,
@@ -916,7 +1060,43 @@ TurnResult CognitiveHarness::process_stimulus(const Stimulus& stim, const Resour
 
     result.proposal.selected_faculties.push_back(FacultyOp::PROVIDER_INFER);
 
-    const std::string prompt1 = build_provider_prompt(stim, result, recurrent_enabled);
+    auto resolve_open_questions = [&](const std::string& backend_name, const std::string& answer_text) {
+        if (result.uncertainty.abstained) return;
+        const std::string explicit_qid = stim.attachments.get_string("resolve_question_id", "");
+        const bool has_evidence = !result.context_projection.selected_items.empty();
+        if (explicit_qid.empty() && !has_evidence) return;
+
+        for (auto& oq : state_.open_questions) {
+            if (oq.status != "open") continue;
+            bool match = (!explicit_qid.empty() && oq.question_id == explicit_qid);
+            if (!match && has_evidence) {
+                const std::string low_q = to_lower_copy(oq.question);
+                for (const auto& item : result.context_projection.selected_items) {
+                    const std::string low_title = to_lower_copy(item.title);
+                    if (low_q.find(to_lower_copy(item.rel_path)) != std::string::npos ||
+                        (!low_title.empty() && low_q.find(low_title) != std::string::npos)) {
+                        match = true;
+                        break;
+                    }
+                }
+            }
+            if (match) {
+                oq.status = "resolved";
+                oq.resolution_summary = utf8_safe_prefix(answer_text, 240);
+                oq.resolution_evidence_refs.clear();
+                for (const auto& item : result.context_projection.selected_items) {
+                    oq.resolution_evidence_refs.push_back(item.rel_path);
+                }
+                oq.resolved_utc = utc_now_iso();
+                oq.resolved_by_stimulus_id = stim.stimulus_id;
+                oq.resolved_provider = backend_name;
+                result.resolved_questions.push_back(oq);
+            }
+        }
+    };
+
+    const std::string prompt1 = build_provider_prompt(
+        stim, result, identity_, index_, state_, static_cast<std::size_t>(budget.max_context_chars), recurrent_enabled);
     const ProviderResponse presp1 = invoke_provider_cycle(1, prompt1);
     result.graph_ir.cycles_executed = 1;
 
@@ -976,19 +1156,21 @@ TurnResult CognitiveHarness::process_stimulus(const Stimulus& stim, const Resour
                 "g_llm1", "g_fb1", "requests_evidence", 1});
 
             if (added == 0) {
-                result.outcome_kind = OutcomeKind::ABSTENTION;
-                result.proposal.outcome_kind = OutcomeKind::ABSTENTION;
-                result.uncertainty.abstained = true;
-                result.uncertainty.reason = "no_new_evidence";
-                result.graph_ir.stop_reason = StopReason::NO_NEW_EVIDENCE;
-                result.response_text = "ABSTAIN (insufficient evidence): no new evidence found for query '" + fb_dir->query + "'.";
-                state_.continuation.completed_turns.push_back(TurnSummary{
-                    stim.stimulus_id,
-                    to_string(result.outcome_kind),
-                    stim_hash,
-                    utc_now_iso()});
-                result.cost.wall_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-                return result;
+                result.cognitive_residuals.push_back(CognitiveResidual{
+                    "evidence",
+                    "follow_up_query_returned_zero_new_docs",
+                    {fb_dir->query}});
+                if (result.cost.llm_calls >= budget.max_llm_calls) {
+                    result.graph_ir.stop_reason = StopReason::BUDGET_EXHAUSTED;
+                    result.response_text = presp1.output_text;
+                    state_.continuation.completed_turns.push_back(TurnSummary{
+                        stim.stimulus_id,
+                        to_string(result.outcome_kind),
+                        stim_hash,
+                        utc_now_iso()});
+                    result.cost.wall_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                    return result;
+                }
             }
 
             if (fb_dir->include_superseded) {
@@ -999,10 +1181,13 @@ TurnResult CognitiveHarness::process_stimulus(const Stimulus& stim, const Resour
                         conflict->superseded_doc + (conflict->current_doc.empty() ? "" : " -> " + conflict->current_doc));
                     result.outcome_kind = OutcomeKind::PREMISE_CHALLENGE;
                     result.proposal.outcome_kind = OutcomeKind::PREMISE_CHALLENGE;
+                    result.cognitive_residuals.push_back(CognitiveResidual{
+                        "knowledge", "superseded_premise_conflict", result.premise_check.evidence_refs});
                 }
             }
 
-            const std::string prompt2 = build_provider_prompt(stim, result, false);
+            const std::string prompt2 = build_provider_prompt(
+                stim, result, identity_, index_, state_, static_cast<std::size_t>(budget.max_context_chars), false);
             const ProviderResponse presp2 = invoke_provider_cycle(2, prompt2);
             result.graph_ir.cycles_executed = 2;
             result.graph_ir.edges.push_back(EpisodeEdge{
@@ -1032,19 +1217,27 @@ TurnResult CognitiveHarness::process_stimulus(const Stimulus& stim, const Resour
                 Sha256::hash_hex(prompt2),
                 Sha256::hash_hex(presp2.output_text)});
 
-            CandidateLesson lesson;
-            lesson.lesson_id = "cl-" + stim_hash.substr(0, 8);
-            lesson.summary = "Follow-up " + fb_dir->directive + " query '" + fb_dir->query +
-                             "' resolved with " + std::to_string(added) + " additional document(s).";
-            for (const auto& item : result.context_projection.selected_items) {
-                lesson.evidence_refs.push_back(item.rel_path);
+            if (added > 0) {
+                CandidateLesson lesson;
+                lesson.lesson_id = "cl-" + stim_hash.substr(0, 8);
+                lesson.summary = "Follow-up " + fb_dir->directive + " query '" + fb_dir->query +
+                                 "' resolved with " + std::to_string(added) + " additional document(s).";
+                for (const auto& item : result.context_projection.selected_items) {
+                    lesson.evidence_refs.push_back(item.rel_path);
+                }
+                lesson.auto_apply = false;
+                lesson.auto_promote = false;
+                result.candidate_lessons.push_back(std::move(lesson));
             }
-            lesson.auto_apply = false;
-            lesson.auto_promote = false;
-            result.candidate_lessons.push_back(std::move(lesson));
 
             result.response_text = presp2.output_text;
+            if (trim_ascii(presp2.output_text).rfind("ABSTAIN", 0) == 0) {
+                result.outcome_kind = OutcomeKind::ABSTENTION;
+                result.proposal.outcome_kind = OutcomeKind::ABSTENTION;
+                result.uncertainty.abstained = true;
+            }
             result.graph_ir.stop_reason = StopReason::SUFFICIENT_AFTER_FEEDBACK;
+            resolve_open_questions(presp2.backend, presp2.output_text);
             state_.continuation.completed_turns.push_back(TurnSummary{
                 stim.stimulus_id,
                 to_string(result.outcome_kind),
@@ -1055,6 +1248,7 @@ TurnResult CognitiveHarness::process_stimulus(const Stimulus& stim, const Resour
         }
     }
 
+    resolve_open_questions(presp1.backend, presp1.output_text);
     state_.continuation.completed_turns.push_back(TurnSummary{
         stim.stimulus_id,
         to_string(result.outcome_kind),

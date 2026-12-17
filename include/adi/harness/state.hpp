@@ -52,7 +52,14 @@ struct IntellectualQuestion {
     std::string null_hypothesis{};
     std::vector<std::string> evidence_refs{};
     std::string status{"open"};  // "open" | "investigating" | "resolved" | "deferred"
-    double expected_info_gain{0.0};
+    std::optional<double> expected_info_gain{std::nullopt};
+    std::string probability_source{"uncalibrated_heuristic"};
+    std::string resolution_summary{};
+    std::vector<std::string> resolution_evidence_refs{};
+    std::string resolved_utc{};
+    std::string resolved_by_stimulus_id{};
+    std::string created_provider{};
+    std::string resolved_provider{};
 
     [[nodiscard]] JsonValue to_json() const;
     [[nodiscard]] static std::optional<IntellectualQuestion> from_json(const JsonValue& val);
@@ -112,6 +119,12 @@ struct CostAccounting {
     double wall_ms{0.0};
     std::uint64_t prompt_chars{0};
     std::uint64_t completion_chars{0};
+    std::uint64_t input_tokens{0};
+    std::uint64_t output_tokens{0};
+    std::uint64_t cached_read_tokens{0};
+    std::uint64_t thought_tokens{0};
+    std::uint64_t total_tokens{0};
+    std::uint64_t observed_tool_calls{0};
 
     [[nodiscard]] JsonValue to_json() const;
 };

@@ -58,6 +58,15 @@ struct SupersededConflict {
     std::vector<std::string> matched_obsolete_tokens{};
 };
 
+struct CatalogEntry {
+    std::string rel_path{};
+    std::string title{};
+    std::string status{};
+    std::string superseded_by{};
+
+    [[nodiscard]] JsonValue to_json() const;
+};
+
 class KnowledgeIndex {
 public:
     bool load_directory(const std::string& dir_path, std::string* err = nullptr);
@@ -79,6 +88,9 @@ public:
         std::size_t max_docs,
         std::size_t max_chars,
         bool include_superseded = false) const;
+
+    // Read-only catalog of corpus documents (titles/status only, never bodies).
+    [[nodiscard]] std::vector<CatalogEntry> catalog() const;
 
 private:
     std::vector<KnowledgeDocument> docs_{};
@@ -104,9 +116,13 @@ struct InfoNeedPrediction {
     EpistemicIntent epistemic_intent{EpistemicIntent::DIRECT_CONVERSATION};
     bool needs_retrieval{false};
     bool needs_premise_check{false};
+    bool explicit_grounding_cue{false};
+    bool superseded_premise_conflict{false};
     std::vector<std::string> predicted_sources{};
     std::vector<std::string> entity_anchor_hits{};
     Uncertainty uncertainty{};
+    std::optional<double> confidence{std::nullopt};
+    std::string probability_source{"uncalibrated_heuristic"};
     std::string rationale{};
 
     [[nodiscard]] JsonValue to_json() const;

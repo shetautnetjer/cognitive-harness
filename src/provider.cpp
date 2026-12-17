@@ -46,6 +46,12 @@ JsonValue ProviderResponse::to_json() const {
     obj["auto_replay"] = JsonValue(auto_replay);
     obj["conservative_recovery"] = JsonValue(conservative_recovery);
     obj["denied_approvals_count"] = JsonValue(denied_approvals_count);
+    obj["observed_tool_calls"] = JsonValue(observed_tool_calls);
+    obj["input_tokens"] = JsonValue(input_tokens);
+    obj["output_tokens"] = JsonValue(output_tokens);
+    obj["cached_read_tokens"] = JsonValue(cached_read_tokens);
+    obj["thought_tokens"] = JsonValue(thought_tokens);
+    obj["total_tokens"] = JsonValue(total_tokens);
     obj["elapsed_ms"] = JsonValue(elapsed_ms);
     return JsonValue(std::move(obj));
 }
@@ -265,6 +271,14 @@ ProviderResponse BrokerCommandProvider::infer(const ProviderRequest& req) {
             resp.error = parsed->get_string("error", "");
             if (const auto* da = parsed->get("denied_approvals"); da && da->as_array()) {
                 resp.denied_approvals_count = da->as_array()->size();
+            }
+            if (const auto* usage = parsed->get("usage"); usage && usage->is_object()) {
+                const auto in_tok = usage->get_int("input_tokens", -1);
+                const auto out_tok = usage->get_int("output_tokens", -1);
+                const auto tot_tok = usage->get_int("total_tokens", -1);
+                if (in_tok >= 0) resp.input_tokens = static_cast<std::uint64_t>(in_tok);
+                if (out_tok >= 0) resp.output_tokens = static_cast<std::uint64_t>(out_tok);
+                if (tot_tok >= 0) resp.total_tokens = static_cast<std::uint64_t>(tot_tok);
             }
             resp.ok = (resp.status == "completed");
         } else {

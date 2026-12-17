@@ -2,6 +2,7 @@
 
 #include "adi/harness/authority.hpp"
 #include "adi/harness/context.hpp"
+#include "adi/harness/identity.hpp"
 #include "adi/harness/provider.hpp"
 #include "adi/harness/state.hpp"
 #include "adi/harness/stimulus.hpp"
@@ -9,6 +10,7 @@
 #include "adi/operators.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -134,17 +136,30 @@ struct CandidateLesson {
     [[nodiscard]] JsonValue to_json() const;
 };
 
+struct CognitiveResidual {
+    std::string kind{};  // "evidence" | "knowledge" | "logical" | "allocation"
+    std::string observed_discrepancy{};
+    std::vector<std::string> evidence_refs{};
+
+    [[nodiscard]] JsonValue to_json() const;
+};
+
 struct TurnResult {
     bool ok{true};
     OutcomeKind outcome_kind{OutcomeKind::NO_OP};
     std::string response_text{};
     Uncertainty uncertainty{};
+    std::optional<double> confidence{std::nullopt};
+    std::string probability_source{"uncalibrated_heuristic"};
     CognitiveProposal proposal{};
     InfoNeedPrediction info_need_prediction{};
     AdvisoryDecision advisory_decision{};
+    IdentityProjection identity{};
     ContextProjection context_projection{};
     PremiseCheckResult premise_check{};
     std::vector<IntellectualQuestion> generated_questions{};
+    std::vector<IntellectualQuestion> resolved_questions{};
+    std::vector<CognitiveResidual> cognitive_residuals{};
     std::vector<PolicyDecision> authority_decisions{};
     std::vector<JsonValue> external_actions{};
     TurnTrace trace{};
@@ -168,6 +183,12 @@ public:
         advisory_provider_ = advisory_provider;
     }
 
+    void set_identity(IdentityProjection identity) noexcept {
+        identity_ = std::move(identity);
+    }
+
+    [[nodiscard]] const IdentityProjection& identity() const noexcept { return identity_; }
+
     [[nodiscard]] TurnResult process_stimulus(const Stimulus& stim, const ResourceBudget& budget);
     [[nodiscard]] const CognitiveState& state() const noexcept { return state_; }
     [[nodiscard]] CognitiveState& mutable_state() noexcept { return state_; }
@@ -178,6 +199,7 @@ private:
     KnowledgeIndex index_;
     IProviderBackend& provider_;
     IProviderBackend* advisory_provider_{nullptr};
+    IdentityProjection identity_{};
 };
 
 }  // namespace adi::harness

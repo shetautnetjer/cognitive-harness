@@ -120,7 +120,16 @@ JsonValue IntellectualQuestion::to_json() const {
     for (const auto& r : evidence_refs) refs.push_back(JsonValue(r));
     obj["evidence_refs"] = JsonValue(std::move(refs));
     obj["status"] = JsonValue(status);
-    obj["expected_info_gain"] = JsonValue(expected_info_gain);
+    obj["expected_info_gain"] = expected_info_gain.has_value() ? JsonValue(*expected_info_gain) : JsonValue(nullptr);
+    obj["probability_source"] = JsonValue(probability_source);
+    obj["resolution_summary"] = JsonValue(resolution_summary);
+    JsonArray res_refs;
+    for (const auto& r : resolution_evidence_refs) res_refs.push_back(JsonValue(r));
+    obj["resolution_evidence_refs"] = JsonValue(std::move(res_refs));
+    obj["resolved_utc"] = JsonValue(resolved_utc);
+    obj["resolved_by_stimulus_id"] = JsonValue(resolved_by_stimulus_id);
+    obj["created_provider"] = JsonValue(created_provider);
+    obj["resolved_provider"] = JsonValue(resolved_provider);
     return JsonValue(std::move(obj));
 }
 
@@ -137,7 +146,22 @@ std::optional<IntellectualQuestion> IntellectualQuestion::from_json(const JsonVa
         }
     }
     q.status = val.get_string("status", "open");
-    q.expected_info_gain = val.get_double("expected_info_gain", 0.0);
+    if (const auto* eig = val.get("expected_info_gain"); eig && eig->is_number()) {
+        q.expected_info_gain = eig->as_double();
+    } else {
+        q.expected_info_gain = std::nullopt;
+    }
+    q.probability_source = val.get_string("probability_source", "uncalibrated_heuristic");
+    q.resolution_summary = val.get_string("resolution_summary", "");
+    if (const auto* rrefs = val.get("resolution_evidence_refs"); rrefs && rrefs->as_array()) {
+        for (const auto& el : *rrefs->as_array()) {
+            if (const auto* s = el.as_string()) q.resolution_evidence_refs.push_back(*s);
+        }
+    }
+    q.resolved_utc = val.get_string("resolved_utc", "");
+    q.resolved_by_stimulus_id = val.get_string("resolved_by_stimulus_id", "");
+    q.created_provider = val.get_string("created_provider", "");
+    q.resolved_provider = val.get_string("resolved_provider", "");
     return q;
 }
 
@@ -233,6 +257,12 @@ JsonValue CostAccounting::to_json() const {
     obj["wall_ms"] = JsonValue(wall_ms);
     obj["prompt_chars"] = JsonValue(prompt_chars);
     obj["completion_chars"] = JsonValue(completion_chars);
+    obj["input_tokens"] = JsonValue(input_tokens);
+    obj["output_tokens"] = JsonValue(output_tokens);
+    obj["cached_read_tokens"] = JsonValue(cached_read_tokens);
+    obj["thought_tokens"] = JsonValue(thought_tokens);
+    obj["total_tokens"] = JsonValue(total_tokens);
+    obj["observed_tool_calls"] = JsonValue(observed_tool_calls);
     return JsonValue(std::move(obj));
 }
 

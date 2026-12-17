@@ -26,6 +26,8 @@ add_library(adi_harness_core STATIC
     src/context.cpp
     src/authority.cpp
     src/provider.cpp
+    src/identity.cpp
+    src/acp_client.cpp
     src/harness.cpp
 )
 
@@ -82,6 +84,12 @@ target_compile_options(test_adi_harness
         -Werror
         -Wpedantic
 )
+
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS "14.0")
+    foreach(tgt adi_harness_core adi-harness test_adi_harness)
+        target_compile_options(${tgt} PRIVATE -Wno-maybe-uninitialized)
+    endforeach()
+endif()
 
 if(ADI_HARNESS_ENABLE_SANITIZERS)
     foreach(tgt adi_harness_core adi-harness test_adi_harness)

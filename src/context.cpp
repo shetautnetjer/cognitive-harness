@@ -80,6 +80,15 @@ void parse_frontmatter_or_headers(KnowledgeDocument& doc) {
 
 }  // namespace
 
+JsonValue CatalogEntry::to_json() const {
+    JsonObject obj;
+    obj["rel_path"] = JsonValue(rel_path);
+    obj["title"] = JsonValue(title);
+    obj["status"] = JsonValue(status);
+    obj["superseded_by"] = JsonValue(superseded_by);
+    return JsonValue(std::move(obj));
+}
+
 JsonValue ContextItem::to_json() const {
     JsonObject obj;
     obj["doc_id"] = JsonValue(doc_id);
@@ -357,6 +366,15 @@ ContextProjection KnowledgeIndex::select(
     return proj;
 }
 
+std::vector<CatalogEntry> KnowledgeIndex::catalog() const {
+    std::vector<CatalogEntry> entries;
+    entries.reserve(docs_.size());
+    for (const auto& d : docs_) {
+        entries.push_back(CatalogEntry{d.rel_path, d.title, d.status, d.superseded_by});
+    }
+    return entries;
+}
+
 namespace {
 
 std::string to_lower_ascii(std::string_view s) {
@@ -483,16 +501,19 @@ JsonValue InfoNeedPrediction::to_json() const {
     obj["epistemic_intent"] = JsonValue(to_string(epistemic_intent));
     obj["needs_retrieval"] = JsonValue(needs_retrieval);
     obj["needs_premise_check"] = JsonValue(needs_premise_check);
+    obj["explicit_grounding_cue"] = JsonValue(explicit_grounding_cue);
+    obj["superseded_premise_conflict"] = JsonValue(superseded_premise_conflict);
     JsonArray srcs;
-    for (const auto& s : predicted_sources) srcs.push_back(JsonValue(s));
+    for (const auto& s : predicted_sources) srcs.emplace_back(s);
     obj["predicted_sources"] = JsonValue(std::move(srcs));
     JsonArray anchors;
-    for (const auto& a : entity_anchor_hits) anchors.push_back(JsonValue(a));
+    for (const auto& a : entity_anchor_hits) anchors.emplace_back(a);
     obj["entity_anchor_hits"] = JsonValue(std::move(anchors));
     JsonObject unc;
     unc["calibrated"] = JsonValue(uncertainty.calibrated);
     unc["abstained"] = JsonValue(uncertainty.abstained);
-    unc["confidence"] = JsonValue(uncertainty.confidence);
+    unc["confidence"] = confidence.has_value() ? JsonValue(*confidence) : JsonValue(nullptr);
+    unc["probability_source"] = JsonValue(probability_source);
     unc["reason"] = JsonValue(uncertainty.reason);
     obj["uncertainty"] = JsonValue(std::move(unc));
     obj["rationale"] = JsonValue(rationale);
@@ -506,16 +527,19 @@ InfoNeedPrediction InfoNeedPredictor::predict(
     InfoNeedPrediction pred;
     pred.uncertainty.calibrated = false;
     pred.uncertainty.abstained = false;
+    pred.uncertainty.confidence = 0.0;
+    pred.confidence = std::nullopt;
+    pred.probability_source = "uncalibrated_heuristic";
 
     const std::string low = to_lower_ascii(stim.raw_text);
     const bool grounding_cue = has_explicit_grounding_cue(low);
+    pred.explicit_grounding_cue = grounding_cue;
     pred.entity_anchor_hits = extract_entity_anchors(stim.raw_text, index);
     const bool has_anchors = !pred.entity_anchor_hits.empty();
 
     if (classified_kind == StimulusKind::MATHEMATICAL || stim.attachments.get("compute") != nullptr) {
         pred.epistemic_intent = EpistemicIntent::EXACT_COMPUTE;
         pred.needs_retrieval = false;
-        pred.uncertainty.confidence = 0.95;
         pred.uncertainty.reason = "deterministic_compute_intent";
         pred.rationale = "exact_compute_no_retrieval";
         return pred;
@@ -526,13 +550,13 @@ InfoNeedPrediction InfoNeedPredictor::predict(
          !contains_any_ci(low, {"/var/lib/adi", "dry-run"}))) {
         pred.epistemic_intent = EpistemicIntent::UNDERSPECIFIED_ACTION;
         pred.needs_retrieval = false;
-        pred.uncertainty.confidence = 0.90;
         pred.uncertainty.reason = "underspecified_action_boundary";
         pred.rationale = "action_requires_clarification_or_authority";
         return pred;
     }
 
     const auto sup_conflict = index.detect_superseded_premise(stim.raw_text);
+    pred.superseded_premise_conflict = sup_conflict.has_value();
     const bool explicit_contradiction =
         sup_conflict.has_value() ||
         contains_any_ci(low, {"contradict", "false premise", "supersede", "inconsistent with", "we agreed"});
@@ -548,20 +572,17 @@ InfoNeedPrediction InfoNeedPredictor::predict(
         pred.epistemic_intent = EpistemicIntent::CONTRADICTION_CHECK;
         pred.needs_retrieval = (index.size() > 0);
         pred.needs_premise_check = true;
-        pred.uncertainty.confidence = sup_conflict.has_value() ? 0.90 : 0.75;
         pred.uncertainty.reason = sup_conflict.has_value() ? "superseded_premise_anchor" : "contradiction_cue";
         pred.rationale = "contradiction_or_superseded_premise_requires_grounding";
     } else if (is_reflection) {
         if (grounding_cue || has_anchors) {
             pred.epistemic_intent = EpistemicIntent::REFLECTION_GROUNDED;
             pred.needs_retrieval = (index.size() > 0);
-            pred.uncertainty.confidence = 0.80;
             pred.uncertainty.reason = "reflection_with_grounding_anchors";
             pred.rationale = "reflection_explicitly_grounded_in_anchors";
         } else {
             pred.epistemic_intent = EpistemicIntent::REFLECTION_UNGROUNDED;
             pred.needs_retrieval = false;
-            pred.uncertainty.confidence = 0.85;
             pred.uncertainty.reason = "ungrounded_reflection_or_metaphor";
             pred.rationale = "topical_reflection_without_info_need";
         }
@@ -569,13 +590,11 @@ InfoNeedPrediction InfoNeedPredictor::predict(
         if (grounding_cue || has_anchors) {
             pred.epistemic_intent = EpistemicIntent::CREATIVE_GROUNDED;
             pred.needs_retrieval = (index.size() > 0);
-            pred.uncertainty.confidence = 0.80;
             pred.uncertainty.reason = "creative_with_grounding_anchors";
             pred.rationale = "creative_prompt_grounded_in_corpus_anchors";
         } else {
             pred.epistemic_intent = EpistemicIntent::CREATIVE_UNGROUNDED;
             pred.needs_retrieval = false;
-            pred.uncertainty.confidence = 0.85;
             pred.uncertainty.reason = "ungrounded_creative_prompt";
             pred.rationale = "topical_creative_without_info_need";
         }
@@ -584,13 +603,11 @@ InfoNeedPrediction InfoNeedPredictor::predict(
                !grounding_cue && !has_anchors) {
         pred.epistemic_intent = EpistemicIntent::TECHNICAL_CONCEPTUAL;
         pred.needs_retrieval = false;
-        pred.uncertainty.confidence = 0.80;
         pred.uncertainty.reason = "general_technical_conceptual";
         pred.rationale = "general_technical_question_without_corpus_anchors";
     } else if (classified_kind == StimulusKind::CONVERSATION && !grounding_cue && !has_anchors) {
         pred.epistemic_intent = EpistemicIntent::DIRECT_CONVERSATION;
         pred.needs_retrieval = false;
-        pred.uncertainty.confidence = 0.90;
         pred.uncertainty.reason = "direct_conversation_no_anchors";
         pred.rationale = "conversational_turn_skips_retrieval";
     } else if (grounding_cue || has_anchors ||
@@ -600,7 +617,6 @@ InfoNeedPrediction InfoNeedPredictor::predict(
         pred.epistemic_intent = EpistemicIntent::FACTUAL_POLICY_LOOKUP;
         const auto probe = index.probe_relevance(stim.raw_text);
         pred.needs_retrieval = (index.size() > 0) && (grounding_cue || has_anchors || probe.max_distinct_hits >= 1);
-        pred.uncertainty.confidence = (grounding_cue || has_anchors) ? 0.85 : 0.65;
         pred.uncertainty.reason = pred.needs_retrieval ? "factual_lookup_with_corpus_signal" : "factual_lookup_no_corpus_match";
         pred.rationale = pred.needs_retrieval ? "factual_or_policy_lookup_requires_retrieval" : "no_matching_corpus_documents";
     } else {
@@ -611,13 +627,11 @@ InfoNeedPrediction InfoNeedPredictor::predict(
              classified_kind == StimulusKind::OPEN_QUESTION)) {
             pred.epistemic_intent = EpistemicIntent::FACTUAL_POLICY_LOOKUP;
             pred.needs_retrieval = true;
-            pred.uncertainty.confidence = 0.60;
             pred.uncertainty.reason = "task_with_lexical_corpus_overlap";
             pred.rationale = "task_grounded_via_corpus_overlap";
         } else {
             pred.epistemic_intent = EpistemicIntent::TECHNICAL_CONCEPTUAL;
             pred.needs_retrieval = false;
-            pred.uncertainty.confidence = 0.60;
             pred.uncertainty.reason = "no_grounding_cues_or_anchors";
             pred.rationale = "default_skip_retrieval_without_info_need";
         }

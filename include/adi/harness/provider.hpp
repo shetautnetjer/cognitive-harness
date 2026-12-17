@@ -31,6 +31,12 @@ struct ProviderResponse {
     bool auto_replay{false};
     bool conservative_recovery{true};
     std::uint64_t denied_approvals_count{0};
+    std::uint64_t observed_tool_calls{0};
+    std::uint64_t input_tokens{0};
+    std::uint64_t output_tokens{0};
+    std::uint64_t cached_read_tokens{0};
+    std::uint64_t thought_tokens{0};
+    std::uint64_t total_tokens{0};
     double elapsed_ms{0.0};
 
     [[nodiscard]] JsonValue to_json() const;

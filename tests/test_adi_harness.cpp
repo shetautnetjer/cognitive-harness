@@ -1,13 +1,17 @@
+#include "adi/harness/acp_client.hpp"
 #include "adi/harness/authority.hpp"
 #include "adi/harness/context.hpp"
 #include "adi/harness/harness.hpp"
+#include "adi/harness/identity.hpp"
 #include "adi/harness/provider.hpp"
 #include "adi/harness/state.hpp"
 #include "adi/harness/stimulus.hpp"
+#include "adi/sha256.hpp"
 
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 
@@ -25,6 +29,7 @@ class MockRecordingProvider final : public adi::harness::IProviderBackend {
 public:
     int calls{0};
     std::string last_prompt{};
+    std::string last_advisory_prompt{};
     std::vector<std::string> canned_outputs{};
     bool simulate_503{false};
     bool advisory_answered{false};
@@ -60,6 +65,7 @@ public:
     }
 
     adi::harness::AdvisoryDecision advise(const adi::harness::DecisionQuestion& req) override {
+        last_advisory_prompt = req.prompt;
         adi::harness::AdvisoryDecision dec;
         dec.answer.question_id = req.question_id;
         dec.lint_warnings = req.lint_warnings();
@@ -392,7 +398,7 @@ void test_advisory_mode_and_authority_boundary() {
         "valve_manual.md", "valve_manual.md", "Valve Manual", "current", "", "synthetic_authorized_fixture",
         "Valve manual specifies dual-stage relief at 300 kPa.", "", {}});
 
-    // 1. Answered advisory ("direct_infer") skips retrieval and records advisory_decision in JSON
+    // 1. Answered advisory ("direct_infer") on ungrounded stimulus skips retrieval and records advisory_decision in JSON
     {
         adi::harness::CognitiveState st;
         MockRecordingProvider prov;
@@ -402,7 +408,7 @@ void test_advisory_mode_and_authority_boundary() {
 
         adi::harness::Stimulus stim;
         stim.stimulus_id = "s-adv-ok";
-        stim.raw_text = "According to valve_manual.md what is the relief pressure?";
+        stim.raw_text = "What is a relief valve in general?";
         adi::harness::ResourceBudget b;
         b.alloc_mode = adi::harness::AllocMode::ADVISORY;
         const auto res = harness.process_stimulus(stim, b);
@@ -531,11 +537,14 @@ void test_recurrent_mode_cycles_and_graph_ir() {
         ADI_CHECK(j.get("candidate_lessons") != nullptr);
     }
 
-    // 3. NO_NEW_EVIDENCE stop -> Cycle 1 emits [NEED_EVIDENCE: nonexistent_xyz_record] -> 1 LLM call
+    // 3. Empty follow-up retrieval -> non-forcing residual passed to Cycle 2 (no forced ABSTAIN)
     {
         adi::harness::CognitiveState st;
         MockRecordingProvider prov;
-        prov.canned_outputs = {"[NEED_EVIDENCE: nonexistent_xyz_record]"};
+        prov.canned_outputs = {
+            "[NEED_EVIDENCE: nonexistent_xyz_record]",
+            "Careful synthesis with Cycle 1 context despite empty follow-up."
+        };
         adi::harness::CognitiveHarness harness(st, idx, prov);
 
         adi::harness::Stimulus stim;
@@ -547,16 +556,240 @@ void test_recurrent_mode_cycles_and_graph_ir() {
         b.max_cycles = 2;
         const auto res = harness.process_stimulus(stim, b);
         ADI_CHECK(res.ok);
-        ADI_CHECK(res.cost.llm_calls == 1);
-        ADI_CHECK(res.graph_ir.cycles_executed == 1);
-        ADI_CHECK(res.graph_ir.stop_reason == adi::harness::StopReason::NO_NEW_EVIDENCE);
-        ADI_CHECK(res.outcome_kind == adi::harness::OutcomeKind::ABSTENTION);
-        ADI_CHECK(res.uncertainty.abstained);
-        ADI_CHECK(res.uncertainty.reason == "no_new_evidence");
-        ADI_CHECK(res.response_text.find("ABSTAIN") != std::string::npos);
+        ADI_CHECK(res.cost.llm_calls == 2);
+        ADI_CHECK(res.graph_ir.cycles_executed == 2);
+        ADI_CHECK(res.graph_ir.stop_reason == adi::harness::StopReason::SUFFICIENT_AFTER_FEEDBACK);
+        ADI_CHECK(!res.uncertainty.abstained);
         ADI_CHECK(res.feedback_events.size() == 1);
         ADI_CHECK(res.feedback_events[0].new_docs_added == 0);
+        ADI_CHECK(!res.cognitive_residuals.empty());
+        ADI_CHECK(res.cognitive_residuals[0].kind == "evidence");
+        ADI_CHECK(res.cognitive_residuals[0].observed_discrepancy == "follow_up_query_returned_zero_new_docs");
     }
+
+    // 4. Structured JSON feedback directive
+    {
+        adi::harness::CognitiveState st;
+        MockRecordingProvider prov;
+        prov.canned_outputs = {
+            "{\"action\":\"need_evidence\",\"query\":\"thermal calibration\"}",
+            "Resolved via JSON feedback."
+        };
+        adi::harness::CognitiveHarness harness(st, idx, prov);
+
+        adi::harness::Stimulus stim;
+        stim.stimulus_id = "s-rec-json";
+        stim.raw_text = "According to pump_overview.md, what is the startup sequence and primary manifold?";
+        adi::harness::ResourceBudget b;
+        b.alloc_mode = adi::harness::AllocMode::RECURRENT;
+        b.max_llm_calls = 2;
+        b.max_cycles = 2;
+        b.initial_max_docs = 1;
+        const auto res = harness.process_stimulus(stim, b);
+        ADI_CHECK(res.ok);
+        ADI_CHECK(res.cost.llm_calls == 2);
+        ADI_CHECK(res.graph_ir.stop_reason == adi::harness::StopReason::SUFFICIENT_AFTER_FEEDBACK);
+        ADI_CHECK(res.feedback_events.size() == 1);
+        ADI_CHECK(res.feedback_events[0].directive == "NEED_EVIDENCE");
+    }
+}
+
+void test_m2c_non_interference_catalog_and_honest_uncertainty() {
+    adi::harness::KnowledgeIndex idx;
+    idx.add_document({
+        "alpha_spec.md", "alpha_spec.md", "Alpha Spec", "current", "", "synthetic_authorized_fixture",
+        "Alpha spec defines nominal pressure at 100 kPa.", "", {}});
+    idx.add_document({
+        "beta_erratum.md", "beta_erratum.md", "Beta Erratum", "current", "", "synthetic_authorized_fixture",
+        "Beta erratum updates valve timing to 15 ms.", "", {}});
+
+    // 1. No 200-char truncation + advisory non-suppression on concrete anchors + corpus catalog + null uncertainty
+    adi::harness::CognitiveState st;
+    MockRecordingProvider prov;
+    prov.advisory_answered = true;
+    prov.advisory_option = "direct_infer";
+    adi::harness::CognitiveHarness harness(st, idx, prov);
+
+    const std::string long_tail(260, 'x');
+    adi::harness::Stimulus stim;
+    stim.stimulus_id = "s-m2c-nonint";
+    stim.raw_text = "According to alpha_spec.md, what is the nominal pressure? " + long_tail + " END_MARKER";
+    adi::harness::ResourceBudget b;
+    b.alloc_mode = adi::harness::AllocMode::ADVISORY;
+    const auto res = harness.process_stimulus(stim, b);
+
+    ADI_CHECK(prov.last_advisory_prompt.find("END_MARKER") != std::string::npos);
+    ADI_CHECK(res.cost.retrieval_calls == 1);
+    ADI_CHECK(!res.cognitive_residuals.empty());
+    ADI_CHECK(res.cognitive_residuals[0].kind == "allocation");
+    ADI_CHECK(prov.last_prompt.find("[Available Corpus Catalog") != std::string::npos);
+    ADI_CHECK(prov.last_prompt.find("beta_erratum.md") != std::string::npos);
+    ADI_CHECK(prov.last_prompt.find("valve timing to 15 ms") == std::string::npos);
+
+    const auto j = res.to_json();
+    const auto* unc = j.get("uncertainty");
+    ADI_CHECK(unc != nullptr);
+    ADI_CHECK(!unc->get_bool("calibrated", true));
+    ADI_CHECK(unc->get("confidence")->is_null());
+    ADI_CHECK(unc->get_string("probability_source", "") == "uncalibrated_heuristic");
+}
+
+void test_m2c_identity_projection_loading() {
+    namespace fs = std::filesystem;
+    const fs::path tmp_dir = "/tmp/adi_test_identity_proj";
+    fs::remove_all(tmp_dir);
+    fs::create_directories(tmp_dir);
+
+    const std::string soul = "# SOUL\nStay sharp and honest.\n";
+    const std::string mission = "# MISSION\nVerify everything.\n";
+    const std::string agents = "# AGENTS\nThink, Know, Do, Evolve.\n";
+    const std::string prov = "# PROVENANCE\nApproved.\n";
+
+    auto write_f = [](const fs::path& p, const std::string& c) {
+        std::ofstream ofs(p, std::ios::binary);
+        ofs << c;
+    };
+    write_f(tmp_dir / "SOUL.md", soul);
+    write_f(tmp_dir / "MISSION.md", mission);
+    write_f(tmp_dir / "AGENTS.md", agents);
+    write_f(tmp_dir / "PROVENANCE.md", prov);
+
+    auto make_entry = [](const std::string& c) {
+        adi::JsonObject o;
+        o["sha256"] = adi::JsonValue(adi::Sha256::hash_hex(c));
+        return adi::JsonValue(std::move(o));
+    };
+    adi::JsonObject pfiles;
+    pfiles["SOUL.md"] = make_entry(soul);
+    pfiles["MISSION.md"] = make_entry(mission);
+    pfiles["AGENTS.md"] = make_entry(agents);
+    pfiles["PROVENANCE.md"] = make_entry(prov);
+
+    adi::JsonObject logical;
+    logical["projection_files"] = adi::JsonValue(std::move(pfiles));
+    adi::JsonObject prot;
+    prot["hermes_soul_excluded"] = adi::JsonValue(true);
+
+    adi::JsonObject manifest;
+    manifest["format_version"] = adi::JsonValue("2.0");
+    manifest["runtime_id"] = adi::JsonValue("adi-genesis-internal-aya");
+    manifest["activation_status"] = adi::JsonValue("activated_readonly_guest");
+    manifest["logical_identity"] = adi::JsonValue(std::move(logical));
+    manifest["protected_authority"] = adi::JsonValue(std::move(prot));
+
+    const fs::path manifest_path = tmp_dir / "runtime-identity.json";
+    write_f(manifest_path, adi::JsonValue(manifest).dump(true));
+
+    std::string err;
+    auto loaded = adi::harness::IdentityProjection::load(tmp_dir.string(), manifest_path.string(), &err);
+    ADI_CHECK(loaded.has_value());
+    ADI_CHECK(loaded->loaded);
+    ADI_CHECK(!loaded->provider_is_identity);
+    ADI_CHECK(loaded->runtime_id == "adi-genesis-internal-aya");
+    ADI_CHECK(loaded->prompt_header.find("Stay sharp and honest.") != std::string::npos);
+
+    // Tamper SOUL.md -> must fail closed
+    write_f(tmp_dir / "SOUL.md", soul + "tampered");
+    auto tampered = adi::harness::IdentityProjection::load(tmp_dir.string(), manifest_path.string(), &err);
+    ADI_CHECK(!tampered.has_value());
+
+    fs::remove_all(tmp_dir);
+}
+
+void test_m2c_cross_session_open_question_resolution() {
+    adi::harness::CognitiveState st;
+    adi::harness::KnowledgeIndex idx;
+    idx.add_document({
+        "calibration_note.md", "calibration_note.md", "Calibration Note", "current", "", "synthetic_authorized_fixture",
+        "Thermal calibration offset is +2.5 C.", "", {}});
+
+    MockRecordingProvider prov;
+    adi::harness::CognitiveHarness harness(st, idx, prov);
+
+    // Session 1: register open question
+    adi::harness::Stimulus s1;
+    s1.stimulus_id = "s-oq-1";
+    s1.kind = adi::harness::StimulusKind::HYPOTHESIS;
+    s1.raw_text = "Form a hypothesis about interacting thermal and calibration constraints.";
+    const auto r1 = harness.process_stimulus(s1, adi::harness::ResourceBudget{});
+    ADI_CHECK(r1.generated_questions.size() == 1);
+    const std::string qid = r1.generated_questions[0].question_id;
+    ADI_CHECK(!r1.generated_questions[0].expected_info_gain.has_value());
+
+    // Session 2: resolve with delayed evidence
+    adi::JsonObject att;
+    att["resolve_question_id"] = adi::JsonValue(qid);
+    adi::harness::Stimulus s2;
+    s2.stimulus_id = "s-oq-2";
+    s2.raw_text = "According to calibration_note.md, what is the thermal calibration offset?";
+    s2.attachments = adi::JsonValue(std::move(att));
+    const auto r2 = harness.process_stimulus(s2, adi::harness::ResourceBudget{});
+    ADI_CHECK(r2.resolved_questions.size() == 1);
+    ADI_CHECK(r2.resolved_questions[0].question_id == qid);
+    ADI_CHECK(r2.resolved_questions[0].status == "resolved");
+    ADI_CHECK(!r2.resolved_questions[0].resolution_evidence_refs.empty());
+    ADI_CHECK(harness.state().open_questions[0].status == "resolved");
+}
+
+void test_m2c_acp_isolation_gate_and_trusted_parity() {
+    namespace fs = std::filesystem;
+    const fs::path mock_acp = "/tmp/adi_test_mock_acp.py";
+    const fs::path jail_dir = "/tmp/adi_test_acp_jail";
+    fs::create_directories(jail_dir);
+    {
+        std::ofstream ofs(mock_acp);
+        ofs << "import json, sys\n"
+            << "for line in sys.stdin:\n"
+            << "    msg = json.loads(line)\n"
+            << "    mid = msg.get('id')\n"
+            << "    m = msg.get('method')\n"
+            << "    if m == 'initialize':\n"
+            << "        print(json.dumps({'jsonrpc':'2.0','id':mid,'result':{'protocolVersion':1,'agentInfo':{'name':'Antigravity','version':'1.5.32'}}}), flush=True)\n"
+            << "    elif m == 'session/new':\n"
+            << "        print(json.dumps({'jsonrpc':'2.0','id':mid,'result':{'sessionId':'sess-1'}}), flush=True)\n"
+            << "    elif m == 'session/prompt':\n"
+            << "        print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'update':{'sessionUpdate':'tool_call'}}}), flush=True)\n"
+            << "        print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'update':{'sessionUpdate':'agent_message_chunk','content':{'text':'ACP_PARITY_OK'}}}}), flush=True)\n"
+            << "        print(json.dumps({'jsonrpc':'2.0','id':mid,'result':{'usage':{'inputTokens':12,'outputTokens':4,'totalTokens':16}}}), flush=True)\n";
+    }
+
+    // 1. UNTRUSTED_GUEST_BROKER must fail closed on Antigravity 1.5.32 (PROB-007)
+    {
+        adi::harness::AcpClientConfig cfg;
+        cfg.acp_bin = "python3";
+        cfg.acp_args = {mock_acp.string()};
+        cfg.cwd = jail_dir.string();
+        cfg.policy = adi::harness::AcpIsolationPolicy::UNTRUSTED_GUEST_BROKER;
+        adi::harness::AcpStdioProvider acp(cfg);
+        const auto res = acp.probe_and_maybe_prompt("hello");
+        ADI_CHECK(!res.ok);
+        ADI_CHECK(res.status == "blocked_prob007_adapter_isolation");
+        ADI_CHECK(res.error == "agy_acp_read_file_bypasses_request_permission");
+        ADI_CHECK(res.output_text.empty());
+    }
+
+    // 2. TRUSTED_HOST_PARITY_BENCHMARK completes prompt, counts tool_call, extracts usage
+    {
+        adi::harness::AcpClientConfig cfg;
+        cfg.acp_bin = "python3";
+        cfg.acp_args = {mock_acp.string()};
+        cfg.cwd = jail_dir.string();
+        cfg.policy = adi::harness::AcpIsolationPolicy::TRUSTED_HOST_PARITY_BENCHMARK;
+        adi::harness::AcpStdioProvider acp(cfg);
+        adi::harness::ProviderRequest preq;
+        preq.prompt = "test parity";
+        const auto presp = acp.infer(preq);
+        ADI_CHECK(presp.ok);
+        ADI_CHECK(presp.status == "completed");
+        ADI_CHECK(presp.output_text == "ACP_PARITY_OK");
+        ADI_CHECK(presp.observed_tool_calls == 1);
+        ADI_CHECK(presp.input_tokens == 12);
+        ADI_CHECK(presp.output_tokens == 4);
+        ADI_CHECK(presp.total_tokens == 16);
+    }
+
+    fs::remove(mock_acp);
+    fs::remove_all(jail_dir);
 }
 
 }  // namespace
@@ -571,6 +804,10 @@ int main() {
     test_lexical_vs_intent_allocation();
     test_advisory_mode_and_authority_boundary();
     test_recurrent_mode_cycles_and_graph_ir();
-    std::cout << "test_adi_harness: all 9 suites passed\n";
+    test_m2c_non_interference_catalog_and_honest_uncertainty();
+    test_m2c_identity_projection_loading();
+    test_m2c_cross_session_open_question_resolution();
+    test_m2c_acp_isolation_gate_and_trusted_parity();
+    std::cout << "test_adi_harness: all 13 suites passed\n";
     return 0;
 }

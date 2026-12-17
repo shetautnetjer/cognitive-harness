@@ -1,6 +1,8 @@
+#include "adi/harness/acp_client.hpp"
 #include "adi/harness/authority.hpp"
 #include "adi/harness/context.hpp"
 #include "adi/harness/harness.hpp"
+#include "adi/harness/identity.hpp"
 #include "adi/harness/provider.hpp"
 #include "adi/harness/state.hpp"
 #include "adi/harness/stimulus.hpp"
@@ -86,7 +88,7 @@ int handle_self_test() {
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        return emit_error("cli", "usage: adi-harness <version|self-test|state|policy-check|recall|turn>");
+        return emit_error("cli", "usage: adi-harness <version|self-test|state|policy-check|recall|brain-recall|acp-probe|turn>");
     }
     const std::string_view cmd(argv[1]);
 
@@ -167,6 +169,74 @@ int main(int argc, char** argv) {
         return emit_envelope("recall", true, proj.to_json());
     }
 
+    if (cmd == "brain-recall") {
+        std::string query;
+        std::string type;
+        std::uint64_t top = 3;
+        std::string provider_mode = "guest-ipc";
+        std::string broker_script = "/home/ayahwm/Work/OS/ADI/host/adi_broker.py";
+        for (int i = 2; i + 1 < argc; ++i) {
+            std::string_view a(argv[i]);
+            if (a == "--query") query = argv[++i];
+            else if (a == "--type") type = argv[++i];
+            else if (a == "--provider") provider_mode = argv[++i];
+            else if (a == "--broker-script") broker_script = argv[++i];
+            else if (a == "--top") {
+                try {
+                    top = std::stoull(argv[++i]);
+                } catch (const std::exception&) {
+                    return emit_error("brain-recall", "invalid --top");
+                }
+            }
+        }
+        if (query.empty()) return emit_error("brain-recall", "missing --query");
+        if (top < 1) top = 1;
+        if (top > 5) top = 5;
+
+        std::unique_ptr<adi::harness::IProviderBackend> provider;
+        if (provider_mode == "host-broker") {
+            provider = std::make_unique<adi::harness::BrokerCommandProvider>(broker_script);
+        } else if (provider_mode == "guest-ipc") {
+            provider = std::make_unique<adi::harness::GuestIpcProvider>();
+        } else {
+            return emit_error("brain-recall", "invalid --provider (expected guest-ipc|host-broker)");
+        }
+
+        adi::harness::BrokerRecallRequest req;
+        req.query = query;
+        req.type = type;
+        req.top = top;
+        const auto resp = provider->recall_broker(req);
+        adi::JsonObject obj;
+        obj["ok"] = adi::JsonValue(resp.ok);
+        obj["status"] = adi::JsonValue(resp.status);
+        obj["source_kind"] = adi::JsonValue(resp.source_kind);
+        obj["read_only"] = adi::JsonValue(resp.read_only);
+        obj["people_scope_excluded"] = adi::JsonValue(resp.people_scope_excluded);
+        obj["error"] = adi::JsonValue(resp.error);
+        adi::JsonArray hits_arr;
+        for (const auto& h : resp.hits) hits_arr.push_back(h);
+        obj["hits"] = adi::JsonValue(std::move(hits_arr));
+        return emit_envelope("brain-recall", resp.ok, adi::JsonValue(std::move(obj)));
+    }
+
+    if (cmd == "acp-probe") {
+        adi::harness::AcpClientConfig cfg;
+        std::string trusted_prompt;
+        for (int i = 2; i + 1 < argc; ++i) {
+            std::string_view a(argv[i]);
+            if (a == "--acp-bin") cfg.acp_bin = argv[++i];
+            else if (a == "--cwd") cfg.cwd = argv[++i];
+            else if (a == "--trusted-parity-prompt") {
+                trusted_prompt = argv[++i];
+                cfg.policy = adi::harness::AcpIsolationPolicy::TRUSTED_HOST_PARITY_BENCHMARK;
+            }
+        }
+        adi::harness::AcpStdioProvider acp(cfg);
+        const auto probe_res = acp.probe_and_maybe_prompt(trusted_prompt);
+        return emit_envelope("acp-probe", probe_res.ok, probe_res.to_json());
+    }
+
     if (cmd == "turn") {
         std::string input_json;
         std::string corpus;
@@ -175,42 +245,58 @@ int main(int argc, char** argv) {
         std::string broker_script = "/home/ayahwm/Work/OS/ADI/host/adi_broker.py";
         std::string advisory_broker;
         std::string alloc_mode_str = "intent";
+        std::string identity_dir;
+        std::string runtime_identity;
+        bool no_identity = false;
+        std::string acp_bin = "agy";
+        std::string acp_cwd = "/tmp/adi-acp-empty-jail";
+        bool acp_trusted_parity_only = false;
         std::uint64_t max_llm = 1;
         std::uint64_t max_chars = 6000;
         std::uint64_t max_cycles = 2;
         std::uint64_t initial_max_docs = 0;
-        for (int i = 2; i + 1 < argc; ++i) {
+        for (int i = 2; i < argc; ++i) {
             std::string_view a(argv[i]);
-            if (a == "--input") input_json = argv[++i];
-            else if (a == "--corpus") corpus = argv[++i];
-            else if (a == "--state-file") state_file = argv[++i];
-            else if (a == "--provider") provider_mode = argv[++i];
-            else if (a == "--broker-script") broker_script = argv[++i];
-            else if (a == "--advisory-broker") advisory_broker = argv[++i];
-            else if (a == "--alloc-mode") alloc_mode_str = argv[++i];
-            else if (a == "--max-llm-calls") {
-                try {
-                    max_llm = std::stoull(argv[++i]);
-                } catch (const std::exception&) {
-                    return emit_error("turn", "invalid --max-llm-calls");
-                }
-            } else if (a == "--max-context-chars") {
-                try {
-                    max_chars = std::stoull(argv[++i]);
-                } catch (const std::exception&) {
-                    return emit_error("turn", "invalid --max-context-chars");
-                }
-            } else if (a == "--max-cycles") {
-                try {
-                    max_cycles = std::stoull(argv[++i]);
-                } catch (const std::exception&) {
-                    return emit_error("turn", "invalid --max-cycles");
-                }
-            } else if (a == "--initial-max-docs") {
-                try {
-                    initial_max_docs = std::stoull(argv[++i]);
-                } catch (const std::exception&) {
-                    return emit_error("turn", "invalid --initial-max-docs");
+            if (a == "--no-identity") {
+                no_identity = true;
+            } else if (a == "--acp-trusted-parity-only") {
+                acp_trusted_parity_only = true;
+            } else if (i + 1 < argc) {
+                if (a == "--input") input_json = argv[++i];
+                else if (a == "--corpus") corpus = argv[++i];
+                else if (a == "--state-file") state_file = argv[++i];
+                else if (a == "--provider") provider_mode = argv[++i];
+                else if (a == "--broker-script") broker_script = argv[++i];
+                else if (a == "--advisory-broker") advisory_broker = argv[++i];
+                else if (a == "--alloc-mode") alloc_mode_str = argv[++i];
+                else if (a == "--identity-dir") identity_dir = argv[++i];
+                else if (a == "--runtime-identity") runtime_identity = argv[++i];
+                else if (a == "--acp-bin") acp_bin = argv[++i];
+                else if (a == "--acp-cwd") acp_cwd = argv[++i];
+                else if (a == "--max-llm-calls") {
+                    try {
+                        max_llm = std::stoull(argv[++i]);
+                    } catch (const std::exception&) {
+                        return emit_error("turn", "invalid --max-llm-calls");
+                    }
+                } else if (a == "--max-context-chars") {
+                    try {
+                        max_chars = std::stoull(argv[++i]);
+                    } catch (const std::exception&) {
+                        return emit_error("turn", "invalid --max-context-chars");
+                    }
+                } else if (a == "--max-cycles") {
+                    try {
+                        max_cycles = std::stoull(argv[++i]);
+                    } catch (const std::exception&) {
+                        return emit_error("turn", "invalid --max-cycles");
+                    }
+                } else if (a == "--initial-max-docs") {
+                    try {
+                        initial_max_docs = std::stoull(argv[++i]);
+                    } catch (const std::exception&) {
+                        return emit_error("turn", "invalid --initial-max-docs");
+                    }
                 }
             }
         }
@@ -224,6 +310,22 @@ int main(int argc, char** argv) {
         if (!parsed) return emit_error("turn", err);
         auto stim = adi::harness::Stimulus::from_json(*parsed, &err);
         if (!stim) return emit_error("turn", err);
+
+        adi::harness::IdentityProjection identity_proj;
+        if (!no_identity) {
+            std::error_code ec;
+            const bool explicit_id = (!identity_dir.empty() || !runtime_identity.empty());
+            const std::string eff_dir = identity_dir.empty() ? "/etc/adi/identity" : identity_dir;
+            const std::string eff_manifest = runtime_identity.empty() ? "/etc/adi/runtime-identity.json" : runtime_identity;
+            if (explicit_id || (std::filesystem::exists(eff_dir, ec) && std::filesystem::exists(eff_manifest, ec))) {
+                std::string id_err;
+                auto loaded_id = adi::harness::IdentityProjection::load(eff_dir, eff_manifest, &id_err);
+                if (!loaded_id) {
+                    return emit_error("turn", "identity_load_failed: " + id_err);
+                }
+                identity_proj = std::move(*loaded_id);
+            }
+        }
 
         adi::harness::CognitiveState state;
         if (!state_file.empty()) {
@@ -247,6 +349,15 @@ int main(int argc, char** argv) {
             provider = std::make_unique<adi::harness::GuestIpcProvider>();
         } else if (provider_mode == "host-broker") {
             provider = std::make_unique<adi::harness::BrokerCommandProvider>(broker_script);
+        } else if (provider_mode == "acp-stdio") {
+            adi::harness::AcpClientConfig acp_cfg;
+            acp_cfg.acp_bin = acp_bin;
+            acp_cfg.cwd = acp_cwd;
+            acp_cfg.policy = acp_trusted_parity_only
+                ? adi::harness::AcpIsolationPolicy::TRUSTED_HOST_PARITY_BENCHMARK
+                : adi::harness::AcpIsolationPolicy::UNTRUSTED_GUEST_BROKER;
+            acp_cfg.system_prompt_append = identity_proj.loaded ? identity_proj.prompt_header : "";
+            provider = std::make_unique<adi::harness::AcpStdioProvider>(std::move(acp_cfg));
         } else {
             provider = std::make_unique<adi::harness::NullProvider>();
         }
@@ -257,6 +368,7 @@ int main(int argc, char** argv) {
         }
 
         adi::harness::CognitiveHarness harness(std::move(state), std::move(index), *provider);
+        harness.set_identity(std::move(identity_proj));
         if (adv_provider) {
             harness.set_advisory_provider(adv_provider.get());
         }
