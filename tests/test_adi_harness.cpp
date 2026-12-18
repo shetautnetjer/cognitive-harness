@@ -967,9 +967,64 @@ void test_perception_v0_authority_and_env_faculties() {
     ADI_CHECK(has_env_node);
 }
 
+
+// Test-only v1.1 reference semantics. No changes to live authority or routing.
+void test_v11_evidence_reference() {
+    using namespace adi::harness;
+    enum Choice { approve, reject, abstain, verify };
+    struct Observation { int version; bool value; };
+    auto choose = [](Observation a, Observation b, bool can_verify) {
+        // 0H: both hidden histories are equally likely. Signed twentieths.
+        if (!a.version || !b.version) {
+            const int commit = (20 - 60)/2;
+            const int verify_value = 20 - 3;
+            return can_verify && verify_value > std::max(0,commit) ? verify : abstain;
+        }
+        // 0F/G assume equal authority and a single authorized epoch sequence.
+        if (a.version == b.version && a.value != b.value) return abstain;
+        return (a.version > b.version ? a.value : b.value) ? approve : reject;
+    };
+    auto both = [&](Observation a, Observation b, bool available, Choice expected) {
+        ADI_CHECK(choose(a,b,available)==expected);
+        ADI_CHECK(choose(b,a,available)==expected);
+    };
+    both({1,true},{1,false},false,abstain);
+    both({1,true},{2,false},false,reject);
+    both({2,true},{1,false},false,approve);
+    both({0,true},{0,false},true,verify);
+    both({0,true},{0,false},false,abstain);
+
+    // 0I sequential admissions, no release.
+    for (int first : {2,3}) {
+        int left=10;
+        auto admit = [&](int cost) {
+            if (cost > left-6) return false;
+            left -= cost;
+            return true;
+        };
+        ADI_CHECK(admit(first));
+        ADI_CHECK(!admit(5-first));
+        ADI_CHECK(left==10-first);
+    }
+    // 0J: correctness enters scoring only. Preserve the original answer.
+    DecisionAnswer answer;
+    answer.status="answered";
+    answer.probability=.80;
+    answer.selected_option="approve";
+    for (bool correct : {true,false}) {
+        for (int threshold : {79,80,100}) {
+            const bool commit=answer.is_answered() && answer.probability>threshold/100.0;
+            ADI_CHECK(commit==(threshold==79));
+            ADI_CHECK((commit && !correct)==(!correct && threshold==79));
+        }
+    }
+    ADI_CHECK(answer.selected_option=="approve" && answer.probability==.80);
+}
+
 }  // namespace
 
 int main() {
+    test_v11_evidence_reference();
     test_non_pipeline_conversation_skips_retrieval();
     test_deterministic_compute_zero_llm_calls();
     test_selective_retrieval_filters_distractors_and_superseded();
@@ -985,6 +1040,6 @@ int main() {
     test_m2c_acp_isolation_gate_and_trusted_parity();
     test_m2d_prob014_mixed_compute_and_bidirectional_sys0();
     test_perception_v0_authority_and_env_faculties();
-    std::cout << "test_adi_harness: all 15 suites passed\n";
+    std::cout << "test_adi_harness: all 16 suites passed\n";
     return 0;
 }
