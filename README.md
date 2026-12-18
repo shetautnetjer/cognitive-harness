@@ -21,3 +21,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCOGNITIVE_SDK_SOURCE_D
 ninja -C build
 ctest --test-dir build --output-on-failure
 ```
+
+## Developmental research
+
+[Domain discovery experiment](experiments/domain-discovery.md) covers work graphs, independent evaluation and durable replies between agents.
