@@ -1,5 +1,7 @@
 # Cognitive Harness (`v0.1.0` Experimental)
 
+[Research proposal: Stimulus-driven work graphs and runtime evaluation](docs/agent-designed-runtimes.md)
+
 Portable C++20 recurrent cognitive coordination runtime: stimulus classification, System 0/1/2 Graph IR, cognitive non-interference, selective retrieval, calibrated uncertainty, fail-closed `AuthorityGate` (`AuthorityPolicy`), identity projection, and pluggable provider backends (`NullProvider`, `GuestIpcProvider`, `BrokerCommandProvider`, `AcpStdioProvider` with `PROB-007` isolation gate).
 
 - **Depends on:** `CognitiveSDK 0.1` (`find_package(CognitiveSDK 0.1 REQUIRED)` or `-DCOGNITIVE_SDK_SOURCE_DIR=<path>` for offline builds).
