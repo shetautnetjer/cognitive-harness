@@ -1,6 +1,6 @@
 # Stimulus-driven harness and runtime design
 
-**Research proposal · No runtime changes or validated gains.** Extend the existing recurrent C++20 coordinator and System 0/1/2 Graph IR. Use the [Cognitive SDK proposal](https://github.com/shetautnetjer/cognitive-sdk/blob/docs/agent-designed-runtimes/docs/agent-designed-runtimes.md) for portable capabilities and runtime recipes.
+**Research proposal · No runtime changes or validated gains.** Extend the existing recurrent C++20 coordinator and System 0/1/2 Graph IR. Use the [Cognitive SDK proposal](https://github.com/shetautnetjer/cognitive-sdk/blob/main/docs/agent-designed-runtimes.md) for portable capabilities and runtime recipes.
 
 ## Objective
 
