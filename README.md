@@ -67,3 +67,11 @@ echo '{"basis":"p","values":[1,2,3,4,5,6,7,8,9,0],"crystals":[{"id":"total","bas
 The status is stable, reopen or invalid. On reopen execute the selected IDs (at most two), collect new values and traces, and submit again. Honor the required flag. A recommendation is the experimental Boros score threshold. It cannot waive a check. Unknown evidence triggers rechecking. On invalid or execution failure never reuse unverified answers. The default sensitivity order uses probe hits then magnitude. Supply ranker = boros to order by clipped scores. These scores are uncalibrated. The command never executes jobs or contacts a provider.
 
 The host is responsible for intercepting all meaningful reads and validating the basis and receipts. Do not mark a partial log complete. Compare the [experiment and model export](https://github.com/shetautnetjer/LANG-01/tree/cog-03/cog03).
+
+## COG-04 · Specialist training and review
+
+Build with the matching COG-04 SDK. The local command `adi-harness specialist` reads one JSON object on stdin. Provide task (link or test), stage (screen, monitor, select or audit) and rows. Every row has a unique build string, observed integer bits and equal-length baseline and v1 arrays of scores in [0,1]. Include v2 for select and audit. Include frozen (baseline, v1 or v2) for audit. Use four entries per link row or fifteen per test row, in the order defined in [tools/specialists.py](tools/specialists.py). Check both the envelope and result. On error run the complete suite and disregard model advice.
+
+The separately invoked Python host uses the native turn planner with two CPU jobs, zero LLM calls and no external actions. It fits and replays two portable Boros networks, binds checkpoints to the training examples, posts completion receipts and evaluates the models via the C++ command. Only the host reads data or executes training. Keep evidence and the split under caller control. A recommendation only affects test order. Retiring a model preserves the checkpoint for future experiments.
+
+See [COG-04](https://github.com/shetautnetjer/LANG-01/tree/cog-04/cog04) for pinned inputs, offline replay commands, the prospective test and negative results.
