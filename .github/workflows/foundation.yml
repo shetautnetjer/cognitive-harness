@@ -2,7 +2,7 @@ name: Project Foundation
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, 'review/aya-foundation-01']
 permissions:
   contents: read
 jobs:
@@ -14,6 +14,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+      - name: Check protected compaction fields
+        run: python3 -B -m unittest test_continuity
       - name: Check project records and flag contract changes
         shell: bash
         run: |
