@@ -23,3 +23,9 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCOGNITIVE_SDK_SOURCE_D
 ninja -C build
 ctest --test-dir build --output-on-failure
 ```
+
+## License
+
+The original work in this repository is available under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE). Section 2 excludes Anthropic and the other parties defined there. Copies and derivatives must preserve the applicable notices and restrictions. See the license for the independent-user provision and full terms.
+
+Third-party materials retain their original terms. This license does not cover external works linked from this repository.
