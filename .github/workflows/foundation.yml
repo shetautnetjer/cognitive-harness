@@ -1,0 +1,62 @@
+name: Project Foundation
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  records:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Check project records and flag contract changes
+        shell: bash
+        run: |
+          for file in AGENTS.md PROJECT.md STATUS.md DECISIONS.md; do
+            if [[ ! -f "$file" || -L "$file" ]] || ! grep -q '[^[:space:]]' "$file"; then
+              echo "::error file=$file::Expected a nonempty regular record"
+              exit 1
+            fi
+          done
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            paths=$(git diff --name-only HEAD^1 HEAD)
+            if grep -Eq '^(include/|cmake/|CMakeLists.txt$)' <<< "$paths" && ! grep -qx DECISIONS.md <<< "$paths"; then
+              echo "::warning::Check compatibility and explain why DECISIONS.md is unchanged."
+            fi
+          fi
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check private SDK access
+        id: sdk
+        env:
+          HAS_SDK: ${{ secrets.SDK_CONTENTS_READ != '' }}
+        run: |
+          echo "available=$HAS_SDK" >> "$GITHUB_OUTPUT"
+          if [ "$HAS_SDK" != true ]; then
+            echo "::warning::Private SDK unavailable. Native build and tests skipped. Require local CTest evidence."
+            echo "No hosted native coverage. Verify locally before acceptance." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        if: steps.sdk.outputs.available == 'true'
+        with:
+          repository: shetautnetjer/cognitive-sdk
+          ref: 79d7fc2f5d359f0cf58d87cc333126cf2b963ddb
+          token: ${{ secrets.SDK_CONTENTS_READ }}
+          persist-credentials: false
+          path: .sdk
+      - name: Build and test both suites
+        if: steps.sdk.outputs.available == 'true'
+        run: |
+          cmake -S . -B build -DCOGNITIVE_SDK_SOURCE_DIR="$PWD/.sdk"
+          cmake --build build --parallel 2
+          ctest --test-dir build --output-on-failure --no-tests=error -R unit_and_adversarial
