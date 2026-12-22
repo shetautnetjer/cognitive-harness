@@ -1,6 +1,7 @@
 #include "adi/harness/harness.hpp"
 
 #include "adi/sha256.hpp"
+#include "work_board.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -637,6 +638,7 @@ const char* to_string(FacultyOp op) noexcept {
         case FacultyOp::RUN_SELECTIVE_OCR: return "RUN_SELECTIVE_OCR";
         case FacultyOp::CORRELATE_MODALITIES: return "CORRELATE_MODALITIES";
         case FacultyOp::WATCH_EXPECTATION: return "WATCH_EXPECTATION";
+        case FacultyOp::PLAN_WORK: return "PLAN_WORK";
         case FacultyOp::REOPEN_PROVENANCE: return "REOPEN_PROVENANCE";
     }
     return "NO_OP";
@@ -805,6 +807,7 @@ JsonValue TurnResult::to_json() const {
     unc["reason"] = JsonValue(uncertainty.reason);
     obj["uncertainty"] = JsonValue(std::move(unc));
     obj["proposal"] = proposal.to_json();
+    if (!work_plan.is_null()) obj["work_plan"] = work_plan;
     obj["info_need_prediction"] = info_need_prediction.to_json();
     obj["advisory_decision"] = advisory_decision.to_json();
     obj["identity"] = identity.to_json();
@@ -872,6 +875,35 @@ TurnResult CognitiveHarness::process_stimulus(const Stimulus& stim, const Resour
         result.graph_ir.max_cycles = std::min<std::uint64_t>(std::max<std::uint64_t>(1, budget.max_cycles), 3);
     } else {
         result.graph_ir.max_cycles = 1;
+    }
+
+    // Work requests are exclusive. Never combine a plan with an external action.
+    if (const auto* board = stim.attachments.get("work_board")) {
+        result.work_plan = stim.attachments.as_object()->size() == 1
+            ? plan_board(*board) : plan_board(nullptr);
+        const auto status = result.work_plan.get_string("status");
+        const bool pending = status == "invalid" || status == "deferred";
+        result.outcome_kind = pending ? OutcomeKind::DEFERRED :
+            status == "conflict" ? OutcomeKind::PREMISE_CHALLENGE : OutcomeKind::UNDERSTANDING;
+        result.proposal.outcome_kind = result.outcome_kind;
+        result.proposal.selected_faculties = {FacultyOp::PLAN_WORK};
+        result.proposal.skipped_faculties = {"PROVIDER_INFER", "EXTERNAL_ACTION"};
+        result.trace.skipped_ops = result.proposal.skipped_faculties;
+        result.proposal.rationale = "work_board_" + status;
+        result.response_text = result.proposal.rationale;
+        result.trace.executed_ops.push_back(TraceNode{"plan", FacultyOp::PLAN_WORK, "executed", status,
+            Sha256::hash_hex(board->dump()), Sha256::hash_hex(result.work_plan.dump())});
+        result.graph_ir.nodes.push_back(EpisodeNode{"plan","PLAN_WORK",1,"executed",status});
+        result.graph_ir.cycles_executed = 1;
+        result.graph_ir.stop_reason = status == "deferred" ? StopReason::BUDGET_EXHAUSTED :
+            status == "invalid" ? StopReason::NO_NEW_EVIDENCE : StopReason::DETERMINISTIC_RESOLVED;
+        result.confidence.reset();
+        result.probability_source = "unscored_decision";
+        result.uncertainty = Uncertainty{false, pending, 0.0, "rank_is_not_confidence"};
+        result.cost.compute_ops = 1;
+        result.cost.wall_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t0).count();
+        return result;
     }
 
     // 1. Empty stimulus -> NO_OP (zero work, zero LLM calls)

@@ -38,6 +38,7 @@ enum class FacultyOp : std::uint8_t {
     CORRELATE_MODALITIES = 17,
     WATCH_EXPECTATION = 18,
     REOPEN_PROVENANCE = 19,
+    PLAN_WORK = 20,
 };
 
 [[nodiscard]] const char* to_string(FacultyOp op) noexcept;
@@ -187,6 +188,7 @@ public:
 };
 
 struct TurnResult {
+    JsonValue work_plan{nullptr};
     bool ok{true};
     OutcomeKind outcome_kind{OutcomeKind::NO_OP};
     std::string response_text{};

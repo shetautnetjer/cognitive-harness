@@ -967,9 +967,35 @@ void test_perception_v0_authority_and_env_faculties() {
     ADI_CHECK(has_env_node);
 }
 
+void test_cog01_work_board() {
+    using namespace adi::harness;
+    MockRecordingProvider provider;
+    CognitiveHarness harness(CognitiveState{}, KnowledgeIndex{}, provider);
+    Stimulus stim;
+    stim.kind = StimulusKind::EXPLICIT_TASK;
+    auto board = adi::JsonValue::parse(R"({
+        "goal":"verify","revision":"head","workers":2,"budget":1,"ranker":"boros-cog01",
+        "jobs":[{"id":"compile","cost":1,"needs":[],"signals":[1,1,1,1,1,0,1,1,0,2],
+                  "receipt":{"kind":"predicted","revision":"head","verdict":"pass","evidence":"x"}},
+                {"id":"test","cost":1,"needs":["compile"],"signals":[3,3,1,1,1,0,1,1,0,2]}]
+    })");
+    ADI_CHECK(board);
+    stim.attachments = adi::JsonObject{{"work_board", *board}};
+    const auto r = harness.process_stimulus(stim, ResourceBudget{});
+    ADI_CHECK(r.ok && r.cost.llm_calls==0 && r.external_actions.empty());
+    ADI_CHECK(r.work_plan.get_string("status")=="dispatch");
+    ADI_CHECK(r.work_plan.get("selected")->dump()==R"(["compile"])");
+    ADI_CHECK(r.work_plan.get("scores")->get("compile")->is_number());
+    stim.attachments = adi::JsonObject{{"work_board", *board},{"requested_action", adi::JsonObject{}}};
+    const auto mixed = harness.process_stimulus(stim, ResourceBudget{});
+    ADI_CHECK(mixed.work_plan.get_string("status")=="invalid" && mixed.external_actions.empty());
+    ADI_CHECK(provider.calls==0);
+}
+
 }  // namespace
 
 int main() {
+    test_cog01_work_board();
     test_non_pipeline_conversation_skips_retrieval();
     test_deterministic_compute_zero_llm_calls();
     test_selective_retrieval_filters_distractors_and_superseded();
@@ -985,6 +1011,6 @@ int main() {
     test_m2c_acp_isolation_gate_and_trusted_parity();
     test_m2d_prob014_mixed_compute_and_bidirectional_sys0();
     test_perception_v0_authority_and_env_faculties();
-    std::cout << "test_adi_harness: all 15 suites passed\n";
+    std::cout << "test_adi_harness: all 16 suites passed\n";
     return 0;
 }

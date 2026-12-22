@@ -23,3 +23,23 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCOGNITIVE_SDK_SOURCE_D
 ninja -C build
 ctest --test-dir build --output-on-failure
 ```
+
+## Experimental COG-01 work planner
+
+Use the matching COG-01 SDK review branch. Give the offline CLI a snapshot on stdin. No provider, secrets or GPU required.
+
+```sh
+echo '{"kind":"EXPLICIT_TASK","raw_text":"Schedule checks","attachments":{"work_board":{"goal":"validate","revision":"r1","workers":2,"budget":3,"jobs":[{"id":"build","needs":[],"cost":2},{"id":"test","needs":["build"],"cost":1}]}}}' | adi-harness turn --no-identity --max-llm-calls 0
+```
+
+Read result.work_plan.status and result.work_plan.selected (job IDs). Only dispatch returns work. Complete means all required passes are present in the supplied snapshot. Conflict means a confirmed failure, deferred means no ready job fits, invalid means the board is malformed. Never interpret process exit alone as completion. A planning turn cannot also request an action. Only send work_board in attachments.
+
+Use unique nonempty IDs, a DAG, 1 to 256 jobs, costs 1 to 1000000, budget 0 to 1000000 and workers 1 to 64, all integers. Optional score 0 to 1 ranks ready checks by score divided by cost, ties by ID. Default zero. The coordinator charges work, runs the selected jobs and resubmits with the remaining budget. Example job receipt field:
+
+```json
+{"revision":"r1","kind":"observed","verdict":"pass","evidence":"run-21/build"}
+```
+
+The trusted coordinator must supply the full manifest, bind revision to all inputs, discard obsolete dependent receipts, and check evidence references before submission. A matching observed pass or fail counts only after its prerequisites pass. Predicted receipts never settle checks. Boards are caller data, not authorization to act. Use independent checks before promoting a candidate.
+
+Experimental opt-in: set board.ranker to boros-cog01 and replace each job score with signals, a ten-integer array (maximum votes, minimum votes, single-field effect, observed read, changed field count, deletion, maximum absolute jump, any positive jump, zero replacement, prior claim value). This model is specific to LANG-17 synthetic claim checks. It returns clipped routing scores and a model identifier. Scores are not calibrated probabilities. Validation and mandatory checks still apply. Omit ranker for unrelated tasks.

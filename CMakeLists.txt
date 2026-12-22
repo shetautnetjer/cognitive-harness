@@ -34,6 +34,7 @@ add_library(adi_harness_core STATIC
     src/identity.cpp
     src/acp_client.cpp
     src/harness.cpp
+    src/work_board.cpp
 )
 add_library(CognitiveHarness::core ALIAS adi_harness_core)
 set_target_properties(adi_harness_core PROPERTIES EXPORT_NAME core)
