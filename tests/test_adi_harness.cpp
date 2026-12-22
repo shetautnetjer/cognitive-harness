@@ -7,6 +7,7 @@
 #include "adi/harness/state.hpp"
 #include "adi/harness/stimulus.hpp"
 #include "adi/sha256.hpp"
+#include "../src/trial.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -990,6 +991,39 @@ void test_cog01_work_board() {
     const auto mixed = harness.process_stimulus(stim, ResourceBudget{});
     ADI_CHECK(mixed.work_plan.get_string("status")=="invalid" && mixed.external_actions.empty());
     ADI_CHECK(provider.calls==0);
+
+    // Discovery is driven by disagreement. A missing or corrupt observation
+    // cannot succeed, and a supplied observation cannot trigger dispatch.
+    using adi::JsonArray;
+    using adi::JsonObject;
+    const JsonObject expected{{"status","invalid"},{"selected",JsonArray{}}};
+    JsonObject sample{{"name","probe"},{"board",JsonObject{}},{"expected",expected}};
+    JsonObject req{{"mode","discover"},{"cases",JsonArray{sample}}};
+    ADI_CHECK(trial(req).get_string("status") == "pass");
+    auto bad = expected;
+    bad["status"] = "complete";
+    req["observations"] = JsonObject{{"probe",bad}};
+    ADI_CHECK(trial(req).get_string("status") == "invalid");
+    req["mode"] = "verify";
+    const auto rejected = trial(req);
+    ADI_CHECK(rejected.get_string("status") == "reject" && rejected.get_int("false_complete")==1);
+    ADI_CHECK(rejected.get("selected")->as_array()->empty());
+    req["observations"] = JsonObject{};
+    ADI_CHECK(trial(req).get_string("status") == "invalid");
+    req["observations"] = JsonObject{{"probe",expected}};
+    ADI_CHECK(trial(req).get_string("status") == "pass");
+    req.erase("observations");
+    req["mode"] = "discover";
+    sample["expected"] = bad;
+    req["cases"] = JsonArray{sample};
+    const auto gap = trial(req);
+    ADI_CHECK(gap.get_string("status") == "dispatch");
+    ADI_CHECK(gap.get("selected")->dump() == R"(["east","west"])");
+    req["cases"] = JsonArray{sample,sample};
+    ADI_CHECK(trial(req).get_string("status") == "invalid");
+    req["cases"] = JsonArray{};
+    ADI_CHECK(trial(req).get_string("status") == "invalid");
+
 }
 
 }  // namespace

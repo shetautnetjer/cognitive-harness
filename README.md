@@ -43,3 +43,15 @@ Use unique nonempty IDs, a DAG, 1 to 256 jobs, costs 1 to 1000000, budget 0 to 1
 The trusted coordinator must supply the full manifest, bind revision to all inputs, discard obsolete dependent receipts, and check evidence references before submission. A matching observed pass or fail counts only after its prerequisites pass. Predicted receipts never settle checks. Boards are caller data, not authorization to act. Use independent checks before promoting a candidate.
 
 Experimental opt-in: set board.ranker to boros-cog01 and replace each job score with signals, a ten-integer array (maximum votes, minimum votes, single-field effect, observed read, changed field count, deletion, maximum absolute jump, any positive jump, zero replacement, prior claim value). This model is specific to LANG-17 synthetic claim checks. It returns clipped routing scores and a model identifier. Scores are not calibrated probabilities. Validation and mandatory checks still apply. Omit ranker for unrelated tasks.
+
+## COG-02 · Independent capability trials
+
+The offline command `adi-harness trial` accepts JSON on stdin. On discovery the current SDK plans each board and the harness reports differences from the examiner's expected plans. Only a disagreement proposes two local repair tickets. The host maps IDs to fresh workers. The CLI cannot launch agents, apply patches or grant permissions.
+
+```sh
+echo '{"mode":"discover","cases":[{"name":"empty","board":{},"expected":{"status":"invalid","selected":[]}}]}' | adi-harness trial
+```
+
+For independent grading, run an unchanged examiner binary in verify mode. Pass the same cases and a separate observations object keyed by case name, containing only candidate plans. Require complete coverage and exact agreement. Verify never assigns work. Read result.status even on exit zero. A mismatched set returns reject. A malformed request returns invalid. The SHA-256 field identifies normalized inputs for replay. The trusted host owns the expected outcomes and must pin them before running candidates. Comparison assumes local, bounded, well-formed examiner fixtures. Keep the judge separate from the candidate.
+
+For cross-revision reuse in ordinary work_board turns, use the COG-02 SDK. Jobs on the old and current boards need stamps identifying local check inputs. The previous field contains the earlier board. Inspect retained as well as selected, and verify the original evidence independently. See the [SDK contract](https://github.com/shetautnetjer/cognitive-sdk/blob/cog-02/docs/work-history.md).

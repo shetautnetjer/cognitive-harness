@@ -8,6 +8,7 @@
 #include "adi/harness/stimulus.hpp"
 #include "adi/json.hpp"
 #include "adi/sha256.hpp"
+#include "trial.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -95,7 +96,7 @@ int handle_self_test() {
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        return emit_error("cli", "usage: adi-harness <version|self-test|state|policy-check|recall|brain-recall|acp-probe|turn>");
+        return emit_error("cli", "usage: adi-harness <trial|version|self-test|state|policy-check|recall|brain-recall|acp-probe|turn>");
     }
     const std::string_view cmd(argv[1]);
 
@@ -108,6 +109,12 @@ int main(int argc, char** argv) {
         return emit_envelope("version", true, adi::JsonValue(std::move(res)));
     }
 
+    if (cmd == "trial") {
+        auto input = adi::JsonValue::parse(read_stdin_all());
+        if (!input) return emit_error(cmd, "malformed trial");
+        const auto result = adi::harness::trial(*input);
+        return emit_envelope(cmd, result.get_string("status") != "invalid", result);
+    }
     if (cmd == "self-test") {
         return handle_self_test();
     }
