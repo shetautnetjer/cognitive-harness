@@ -65,4 +65,15 @@ jobs:
         run: |
           cmake -S . -B build -DCOGNITIVE_SDK_SOURCE_DIR="$PWD/.sdk"
           cmake --build build --parallel 2
-          ctest --test-dir build --output-on-failure --no-tests=error
+          ctest --test-dir build --output-on-failure --no-tests=error --output-junit results.xml
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+
+          required = {'adi_cog_unit_and_adversarial', 'adi_cog_cli_self_test', 'adi_harness_unit_and_adversarial', 'adi_harness_cli_self_test'}
+          results = ET.parse("build/results.xml")
+          passed = {case.get("name") for case in results.iter("testcase")
+                    if case.get("status") == "run" and case.find("skipped") is None}
+          missing = required - passed
+          if missing:
+              raise SystemExit(f"Required tests did not run: {sorted(missing)}")
+          PY
