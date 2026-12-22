@@ -36,6 +36,7 @@ add_library(adi_harness_core STATIC
     src/harness.cpp
     src/work_board.cpp
     src/trial.cpp
+    src/reopen.cpp
 )
 add_library(CognitiveHarness::core ALIAS adi_harness_core)
 set_target_properties(adi_harness_core PROPERTIES EXPORT_NAME core)
@@ -95,14 +96,19 @@ target_compile_options(test_adi_harness
         -Wpedantic
 )
 
+add_executable(test_reopen tests/test_reopen.cpp)
+target_link_libraries(test_reopen PRIVATE adi_harness_core)
+target_compile_options(test_reopen PRIVATE -Wall -Wextra -Werror -Wpedantic)
+add_test(NAME adi_reopen COMMAND test_reopen)
+
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS "14.0")
-    foreach(tgt adi_harness_core adi-harness test_adi_harness)
+    foreach(tgt adi_harness_core adi-harness test_adi_harness test_reopen)
         target_compile_options(${tgt} PRIVATE -Wno-maybe-uninitialized)
     endforeach()
 endif()
 
 if(ADI_HARNESS_ENABLE_SANITIZERS)
-    foreach(tgt adi_harness_core adi-harness test_adi_harness)
+    foreach(tgt adi_harness_core adi-harness test_adi_harness test_reopen)
         target_compile_options(${tgt} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer -g)
         target_link_options(${tgt} PRIVATE -fsanitize=address,undefined)
     endforeach()

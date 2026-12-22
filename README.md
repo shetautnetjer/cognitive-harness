@@ -55,3 +55,15 @@ echo '{"mode":"discover","cases":[{"name":"empty","board":{},"expected":{"status
 For independent grading, run an unchanged examiner binary in verify mode. Pass the same cases and a separate observations object keyed by case name, containing only candidate plans. Require complete coverage and exact agreement. Verify never assigns work. Read result.status even on exit zero. A mismatched set returns reject. A malformed request returns invalid. The SHA-256 field identifies normalized inputs for replay. The trusted host owns the expected outcomes and must pin them before running candidates. Comparison assumes local, bounded, well-formed examiner fixtures. Keep the judge separate from the candidate.
 
 For cross-revision reuse in ordinary work_board turns, use the COG-02 SDK. Jobs on the old and current boards need stamps identifying local check inputs. The previous field contains the earlier board. Inspect retained as well as selected, and verify the original evidence independently. See the [SDK contract](https://github.com/shetautnetjer/cognitive-sdk/blob/cog-02/docs/work-history.md).
+
+## COG-03 · Select checks from observed inputs
+
+Build with the COG-03 SDK. The local `adi-harness reopen` command accepts one JSON request on stdin. It compares each recorded read against the current raw snapshot. Provide a nonempty basis binding the program and environment, values (ten integers 0–9), and crystals (1–256). Each crystal has a unique string id, the original basis, boolean complete, reads keyed by decimal field index, and stats. Each of ten stats pairs stores the number of output changes in eight one-field probes and summed absolute effects (each capped at 100). This bounded schema is a research adapter. For arbitrary data use the SDK read audit directly.
+
+```sh
+echo '{"basis":"p","values":[1,2,3,4,5,6,7,8,9,0],"crystals":[{"id":"total","basis":"p","complete":true,"reads":{"2":1},"stats":[[0,0],[0,0],[8,16],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0]]}]}' | adi-harness reopen
+```
+
+The status is stable, reopen or invalid. On reopen execute the selected IDs (at most two), collect new values and traces, and submit again. Honor the required flag. A recommendation is the experimental Boros score threshold. It cannot waive a check. Unknown evidence triggers rechecking. On invalid or execution failure never reuse unverified answers. The default sensitivity order uses probe hits then magnitude. Supply ranker = boros to order by clipped scores. These scores are uncalibrated. The command never executes jobs or contacts a provider.
+
+The host is responsible for intercepting all meaningful reads and validating the basis and receipts. Do not mark a partial log complete. Compare the [experiment and model export](https://github.com/shetautnetjer/LANG-01/tree/cog-03/cog03).
