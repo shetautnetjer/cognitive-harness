@@ -29,13 +29,12 @@ jobs:
               echo "::warning::Check compatibility and explain why DECISIONS.md is unchanged."
             fi
           fi
-  native:
+  sdk-access:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 3
+    outputs:
+      available: ${{ steps.sdk.outputs.available }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
       - name: Check private SDK access
         id: sdk
         env:
@@ -46,8 +45,16 @@ jobs:
             echo "::warning::Private SDK unavailable. Native build and tests skipped. Require local CTest evidence."
             echo "No hosted native coverage. Verify locally before acceptance." >> "$GITHUB_STEP_SUMMARY"
           fi
+  native:
+    needs: sdk-access
+    if: needs.sdk-access.outputs.available == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        if: steps.sdk.outputs.available == 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: shetautnetjer/cognitive-sdk
           ref: 79d7fc2f5d359f0cf58d87cc333126cf2b963ddb
@@ -55,8 +62,7 @@ jobs:
           persist-credentials: false
           path: .sdk
       - name: Build and test both suites
-        if: steps.sdk.outputs.available == 'true'
         run: |
           cmake -S . -B build -DCOGNITIVE_SDK_SOURCE_DIR="$PWD/.sdk"
           cmake --build build --parallel 2
-          ctest --test-dir build --output-on-failure --no-tests=error -R unit_and_adversarial
+          ctest --test-dir build --output-on-failure --no-tests=error
