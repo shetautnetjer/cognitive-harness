@@ -2,7 +2,7 @@ name: Project Foundation
 on:
   pull_request:
   push:
-    branches: [main, 'review/**']
+    branches: [main, edge, 'review/**']
 permissions:
   contents: read
 jobs:
