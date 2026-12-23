@@ -1,0 +1,62 @@
+name: Project Foundation
+on:
+  pull_request:
+  push:
+    branches: [main, 'review/**']
+permissions:
+  contents: read
+jobs:
+  records:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Check protected compaction fields
+        run: python3 -B -m unittest test_continuity
+      - name: Check project records and flag contract changes
+        shell: bash
+        run: |
+          for file in AGENTS.md PROJECT.md STATUS.md DECISIONS.md; do
+            if [[ ! -f "$file" || -L "$file" ]] || ! grep -q '[^[:space:]]' "$file"; then
+              echo "::error file=$file::Expected a nonempty regular record"
+              exit 1
+            fi
+          done
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            paths=$(git diff --name-only HEAD^1 HEAD)
+            if grep -Eq '^(include/|cmake/|CMakeLists.txt$)' <<< "$paths" && ! grep -qx DECISIONS.md <<< "$paths"; then
+              echo "::warning::Check compatibility and explain why DECISIONS.md is unchanged."
+            fi
+          fi
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: shetautnetjer/cognitive-sdk
+          ref: d5bd5b0a03f8bcbb63ddf85b06754bbb76991bb4
+          persist-credentials: false
+          path: .sdk
+      - name: Build and test both suites
+        run: |
+          cmake -S . -B build -DCOGNITIVE_SDK_SOURCE_DIR="$PWD/.sdk"
+          cmake --build build --parallel 2
+          ctest --test-dir build --output-on-failure --no-tests=error --output-junit results.xml
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+
+          required = {'ptah_typed_evidence', 'adi_cog_unit_and_adversarial', 'adi_cog_cli_self_test', 'adi_harness_unit_and_adversarial', 'adi_harness_cli_self_test'}
+          results = ET.parse("build/results.xml")
+          passed = {case.get("name") for case in results.iter("testcase")
+                    if case.get("status") == "run" and case.find("skipped") is None}
+          missing = required - passed
+          if missing:
+              raise SystemExit(f"Required tests did not run: {sorted(missing)}")
+          PY
