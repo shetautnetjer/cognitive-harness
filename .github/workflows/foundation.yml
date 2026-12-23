@@ -2,7 +2,7 @@ name: Project Foundation
 on:
   pull_request:
   push:
-    branches: [main, 'review/**']
+    branches: [main, edge, 'review/**']
 permissions:
   contents: read
 jobs:
@@ -60,3 +60,26 @@ jobs:
           if missing:
               raise SystemExit(f"Required tests did not run: {sorted(missing)}")
           PY
+
+  foundation-clean-merge:
+    name: foundation-clean-merge
+    if: ${{ always() }}
+    needs: [records, native]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require actual success from every prerequisite
+        shell: bash
+        env:
+          RECORDS_RESULT: ${{ needs.records.result }}
+          NATIVE_RESULT: ${{ needs.native.result }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha || '' }}
+        run: |
+          set -- "$RECORDS_RESULT" "$NATIVE_RESULT"
+          set -euo pipefail
+          for result in "$@"; do
+            [[ "$result" == success ]] || { printf '::error::Required check ended as %s\n' "${result:-missing}"; exit 1; }
+          done
+          [[ $# -gt 0 ]] || exit 1
+          printf 'All required jobs succeeded. Tested revision %s; PR head %s; PR base %s\n' "$GITHUB_SHA" "$PR_HEAD" "$PR_BASE"
