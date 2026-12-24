@@ -44,27 +44,49 @@ jobs:
           ref: d5bd5b0a03f8bcbb63ddf85b06754bbb76991bb4
           persist-credentials: false
           path: .sdk
-      - name: Build and test both suites
-        run: |
-          cmake -S . -B build -DCOGNITIVE_SDK_SOURCE_DIR="$PWD/.sdk"
-          cmake --build build --parallel 2
-          ctest --test-dir build --output-on-failure --no-tests=error --output-junit results.xml
-          python3 - <<'PY'
-          import xml.etree.ElementTree as ET
+      - name: Verify pinned SDK and harness
+        run: bash ci/native.sh baseline
 
-          required = {'ptah_typed_evidence', 'adi_cog_unit_and_adversarial', 'adi_cog_cli_self_test', 'adi_harness_unit_and_adversarial', 'adi_harness_cli_self_test'}
-          results = ET.parse("build/results.xml")
-          passed = {case.get("name") for case in results.iter("testcase")
-                    if case.get("status") == "run" and case.find("skipped") is None}
-          missing = required - passed
-          if missing:
-              raise SystemExit(f"Required tests did not run: {sorted(missing)}")
-          PY
+  ptah25:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: shetautnetjer/cognitive-sdk
+          ref: 7e4a15da608fadd755ce8c277b68815109bd53cc
+          persist-credentials: false
+          path: .sdk
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: shetautnetjer/ptah
+          ref: 94c480c3e51a437881c97c24888e61e266dc192b
+          persist-credentials: false
+          path: .ptah
+      - name: Verify PTAH-25 SDK and harness
+        run: bash ci/native.sh ptah25
+      - name: Verify standalone Ptah and installed checkpoint bridge
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C .ptah rev-parse HEAD)" = 94c480c3e51a437881c97c24888e61e266dc192b
+          cmake -S .ptah -B build-ptah
+          cmake --build build-ptah --parallel 2
+          ctest --test-dir build-ptah --output-on-failure --no-tests=error --output-junit results.xml
+          python3 -I ci/require_tests.py standalone build-ptah/results.xml
+          cmake --install build-ptah --prefix "$PWD/install-ptah"
+          exporter="$PWD/install-sdk/bin/adi-cog-checkpoint"
+          verifier="$PWD/install-ptah/bin/ptah"
+          python3 -I .sdk/tests/ptah_bridge.py "$exporter" "$verifier"
+          python3 -I ci/watch.py "$exporter" "$verifier"
 
   foundation-clean-merge:
     name: foundation-clean-merge
     if: ${{ always() }}
-    needs: [records, native]
+    needs: [records, native, ptah25]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -73,13 +95,14 @@ jobs:
         env:
           RECORDS_RESULT: ${{ needs.records.result }}
           NATIVE_RESULT: ${{ needs.native.result }}
+          PTAH25_RESULT: ${{ needs.ptah25.result }}
           PR_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           PR_BASE: ${{ github.event.pull_request.base.sha || '' }}
         run: |
-          set -- "$RECORDS_RESULT" "$NATIVE_RESULT"
+          set -- "$RECORDS_RESULT" "$NATIVE_RESULT" "$PTAH25_RESULT"
           set -euo pipefail
           for result in "$@"; do
             [[ "$result" == success ]] || { printf '::error::Required check ended as %s\n' "${result:-missing}"; exit 1; }
           done
-          [[ $# -gt 0 ]] || exit 1
+          [[ $# -eq 3 ]] || exit 1
           printf 'All required jobs succeeded. Tested revision %s; PR head %s; PR base %s\n' "$GITHUB_SHA" "$PR_HEAD" "$PR_BASE"

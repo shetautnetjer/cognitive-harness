@@ -28,3 +28,16 @@ Use python3 continuity_check.py before.json after.json on trusted structured sna
 
 ## TINY-AYA-10 integration
 Aya combined ff0f1a1 with 6bba491. The SDK is now public, so the hosted native job checks out d5bd5b0 without a private access secret. The current post-merge evidence and limits are recorded above. Skips do not count as coverage.
+
+## PTAH-25 compatibility proposal · 2026-12-24
+
+Aya for Khamani. Local replay on harness 9b6fe95 with SDK d5bd5b0
+and 7e4a15d and standalone Ptah 94c480c. Run the foundation workflow
+commands in fresh checkouts, including ci/native.sh for each SDK and
+the two installed bridge scripts for PTAH-25. GCC passed 5/5, 6/6
+and 20/20 respectively. Clang ASan/UBSan passed 5/5, 6/6 and 18/18
+without the optional OpenMP tests. Both installed bridge runs passed.
+The clean-merge shell accepted only all-success in 216 local combinations.
+Hosted results for this change remain unverified. Next, review the patch
+and confirm all three prerequisites and the gate on a current PR revision.
+No merge or deployment authorized.
