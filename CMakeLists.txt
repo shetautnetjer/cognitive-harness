@@ -143,3 +143,15 @@ install(FILES
     ${CMAKE_CURRENT_BINARY_DIR}/CognitiveHarnessConfigVersion.cmake
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/CognitiveHarness
 )
+
+option(ADI_HARNESS_TEST_RECEIPT_DELTA "Test the optional PTAH-33 receipt scheduler" OFF)
+if(ADI_HARNESS_TEST_RECEIPT_DELTA)
+    add_executable(test_receipt_schedule tests/test_receipt_schedule.cpp)
+    target_link_libraries(test_receipt_schedule PRIVATE adi_harness_core)
+    target_compile_options(test_receipt_schedule PRIVATE -Wall -Wextra -Werror -Wpedantic)
+    if(ADI_HARNESS_ENABLE_SANITIZERS)
+        target_compile_options(test_receipt_schedule PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer -g)
+        target_link_options(test_receipt_schedule PRIVATE -fsanitize=address,undefined)
+    endif()
+    add_test(NAME harness_receipt_schedule COMMAND test_receipt_schedule)
+endif()

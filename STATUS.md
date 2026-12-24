@@ -31,3 +31,13 @@ Aya combined ff0f1a1 with 6bba491. The SDK is now public, so the hosted native j
 
 ## VERIFY-DISPATCH-02 · ADE inspection adapter candidate
 Local Release harness CTest 6/6 including SDK suites and the optional ADE adapter against real Z3 passed. The adapter accepts a reviewed SDK dispatcher and always leaves effect authorization false. No AuthorityGate changes, live hook, model promotion or deployment. Hosted exact-head checks and owner review outstanding.
+
+## 2026-12-24 · LANG-21 / PTAH-33 · review candidate
+
+Aya owns implementation from harness edge d07b052926d013ceb0beda76e06afc214079e6f7.
+Clean builds passed 5/5 CTests with the baseline SDK d5bd5b0a03f8bcbb63ddf85b06754bbb76991bb4
+and 8/8 with SDK 795cd05671ebec509d8dd7f168f214b666e54e6f and the optional
+[receipt schedule tests](docs/receipt-schedule.md). Both runs include the harness
+and SDK command-line self-tests. Check exact-head Actions and review the
+dependency pin before integration. No authority policy, service or default
+runtime change.

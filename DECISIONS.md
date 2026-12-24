@@ -17,3 +17,13 @@ Use `edge` for integration and development; run the existing CI jobs and clean-m
 
 ## VERIFY-DISPATCH-02 · proposed
 Use the optional SDK verifier through a host inspection adapter. A mathematical receipt is not authorization; a separately authenticated current snapshot, atomic freshness/epoch recheck and existing AuthorityGate are required before an effect. No model bypass. Revert the adapter independently.
+
+## LANG-21 / PTAH-33 · proposed
+
+Track receipt readers and downstream jobs in an opt-in scheduler. A missing
+receipt reopens all dependent work. A rejected delta or first valid frame after
+a rejection reopens the entire graph. Keep pending work with the host so a
+new frame cannot implicitly mark a previous task complete. Preserve the existing
+SDK compatibility lane and test the new header in a separate pinned workflow.
+The implementation is header-only and does not change the existing core ABI.
+Revert the optional adapter, test and workflow together if needed.
