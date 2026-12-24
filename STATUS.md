@@ -28,3 +28,6 @@ Use python3 continuity_check.py before.json after.json on trusted structured sna
 
 ## TINY-AYA-10 integration
 Aya combined ff0f1a1 with 6bba491. The SDK is now public, so the hosted native job checks out d5bd5b0 without a private access secret. The current post-merge evidence and limits are recorded above. Skips do not count as coverage.
+
+## VERIFY-DISPATCH-02 · ADE inspection adapter candidate
+Local Release harness CTest 6/6 including SDK suites and the optional ADE adapter against real Z3 passed. The adapter accepts a reviewed SDK dispatcher and always leaves effect authorization false. No AuthorityGate changes, live hook, model promotion or deployment. Hosted exact-head checks and owner review outstanding.
