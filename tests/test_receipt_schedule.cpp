@@ -1,3 +1,4 @@
+#include "adi/harness/component_schedule.hpp"
 #include "adi/harness/receipt_schedule.hpp"
 #include "adi/sha256.hpp"
 
@@ -102,5 +103,17 @@ void exercise() {
 
 int main() {
     exercise();
+    adi::harness::ComponentSchedule session(
+        ReceiptSchedule::Reads{{"build", {"A"}}, {"docs", {"z"}}});
+    const std::string c1 = "447afb485e9ccc44256d3c1216628044125775ce316a62cfafa46e439504d9f6";
+    const std::string c2 = "079f607a397095f0d91507697385bfe1fadc5d467be775182687183f7ee7c95c";
+    const auto first = "ptah36 Repo_1 1 - " + c1 + " 2\nput A " + std::string(64,'a') +
+                       "\nput z " + std::string(64,'b') + "\nend\n";
+    const auto second = "ptah36 Repo_1 2 " + c1 + " " + c2 + " 1\ndrop z\nend\n";
+    const Work jobs{"build","docs"};
+    expect(session.apply("ptah33" + first.substr(6), "Repo_1", 1, c1), false, jobs);
+    expect(session.apply(first, "Repo_1", 1, c1), true, jobs);
+    expect(session.apply(second, "Repo_1", 2, c2), true, {"docs"});
+    expect(session.apply(second, "Repo_1", 2, c2), false, jobs);
     std::cout << "receipt scheduler checks passed\n";
 }

@@ -19,11 +19,12 @@ struct ReceiptUpdate {
 
 // One serialized schedule per trust scope and immutable dependency graph.
 // The host owns outstanding work. An empty delta never clears its pending queue.
-class ReceiptSchedule {
+template<class Mirror>
+class BasicReceiptSchedule {
 public:
     using Reads = std::map<std::string, std::set<std::string>>;
 
-    explicit ReceiptSchedule(const Reads& receipts_by_work,
+    explicit BasicReceiptSchedule(const Reads& receipts_by_work,
                              const Reads& upstream_work_by_work = {}) {
         for (const auto& [work, ids] : receipts_by_work) {
             if (work.empty() || ids.empty())
@@ -89,12 +90,17 @@ public:
     }
 
 private:
-    adi::replay::ReceiptMirror mirror_;
+    Mirror mirror_;
     Reads readers_;
     Reads downstream_;
     std::set<std::string> all_;
     std::map<std::string, std::string> watched_;
     bool ready_{};
+};
+
+class ReceiptSchedule : public BasicReceiptSchedule<adi::replay::ReceiptMirror> {
+public:
+    using BasicReceiptSchedule::BasicReceiptSchedule;
 };
 
 } // namespace adi::harness
