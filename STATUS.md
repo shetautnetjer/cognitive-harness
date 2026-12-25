@@ -45,4 +45,4 @@ runtime change.
 
 ## SDK-FORMULA-BINDING-01 · local integration candidate
 
-Separate candidate atop Harness #11 cc0e0d0. New ADE fixture rejects incorrectly declared snapshot fence against corrected SDK; original SDK falsely verified it. Release and Clang sanitizer suite 8/8 with candidate SDK, separate installed scheduler test passed. Workflow must pin corrected public SDK commit before pushing or CI cannot pass.
+Separate candidate atop Harness #11 cc0e0d0. New ADE fixture rejects incorrectly declared snapshot fence against corrected SDK; original SDK falsely verified it. Release and Clang sanitizer suite 8/8 with candidate SDK, separate installed scheduler test passed. The review workflows now pin public SDK cecd357298b1f77cb7fed3cc5c29a7e6c684c054; fresh hosted checks and combined receipt audit remain required.

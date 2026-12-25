@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: shetautnetjer/cognitive-sdk
-          ref: 795cd05671ebec509d8dd7f168f214b666e54e6f
+          ref: cecd357298b1f77cb7fed3cc5c29a7e6c684c054
           path: .sdk
           persist-credentials: false
       - name: Verify the harness and SDK with receipt scheduling

@@ -1,7 +1,9 @@
 # LANG-21 / PTAH-33 · Scheduling receipt changes
 
 Use `adi/harness/receipt_schedule.hpp` with
-[Cognitive SDK 795cd05](https://github.com/shetautnetjer/cognitive-sdk/commit/795cd05671ebec509d8dd7f168f214b666e54e6f).
+[Cognitive SDK cecd357](https://github.com/shetautnetjer/cognitive-sdk/commit/cecd357298b1f77cb7fed3cc5c29a7e6c684c054).
+The original receipt protocol was exercised at 795cd05; this candidate pins
+the same protocol plus corrected typed equation semantics.
 The SDK verifies deltas against independently trusted scope, epoch and root.
 The harness maps changes back to the work that read those receipts. An update
 has two fields. `accepted` describes admission of the frame. `recheck` is a set
