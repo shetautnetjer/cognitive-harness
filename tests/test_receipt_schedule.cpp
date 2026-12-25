@@ -87,6 +87,15 @@ void exercise() {
     expect(schedule.apply(last.frame, "sample", 10, one), false, all);
     expect(schedule.apply(last.frame, "foreign", 10, last.root), false, all);
     expect(schedule.apply(last.frame, "sample", 10, last.root), true, all);
+
+    // Even an unrelated change must reopen everything after a rejected pin.
+    state["other"] = one;
+    const auto retry = make(11, last.root, state, "put other " + one + "\n", 1);
+    expect(schedule.apply(retry.frame, "sample", 11, two), false, all);
+    expect(schedule.apply(retry.frame, "sample", 11, retry.root), true, all);
+    state["a"] = one;
+    const auto resumed = make(12, retry.root, state, "put a " + one + "\n", 1);
+    expect(schedule.apply(resumed.frame, "sample", 12, resumed.root), true, chain);
 }
 
 } // namespace
