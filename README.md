@@ -29,3 +29,5 @@ ctest --test-dir build --output-on-failure
 The original work in this repository is available under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE). Section 2 excludes Anthropic and the other parties defined there. Copies and derivatives must preserve the applicable notices and restrictions. See the license for the independent-user provision and full terms.
 
 Third-party materials retain their original terms. This license does not cover external works linked from this repository.
+
+[Receipt scheduling](docs/receipt-schedule.md) is an optional adapter for reopening work when Ptah evidence changes.
