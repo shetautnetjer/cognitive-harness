@@ -31,3 +31,11 @@ The original work in this repository is available under the [MIT + NO CLAUDE Lic
 Third-party materials retain their original terms. This license does not cover external works linked from this repository.
 
 [Receipt scheduling](docs/receipt-schedule.md) is an optional adapter for reopening work when Ptah evidence changes.
+
+### Component scheduling
+
+With a component-capable SDK, include `adi/harness/component_schedule.hpp`
+and select `adi::harness::ComponentSchedule` for PTAH-36. Legacy
+`ReceiptSchedule` still uses PTAH-33. Never select by parsing the incoming
+frame. Begin each stream with a separately pinned baseline and recheck all
+pending work after refusal. Scheduling confers no authority to act.
