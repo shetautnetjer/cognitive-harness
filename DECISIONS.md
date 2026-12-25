@@ -27,3 +27,8 @@ new frame cannot implicitly mark a previous task complete. Preserve the existing
 SDK compatibility lane and test the new header in a separate pinned workflow.
 The implementation is header-only and does not change the existing core ABI.
 Revert the optional adapter, test and workflow together if needed.
+
+
+## SDK-FORMULA-BINDING-01 · local integration candidate
+
+Keep the SDK as sole equation-semantics owner. Test it via the actual adapter and keep authority false, including on a deferred result. The corrected SDK commit must be published and pinned before admitting this consumer change; no runtime or merge authorization.

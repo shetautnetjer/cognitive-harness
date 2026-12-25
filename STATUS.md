@@ -41,3 +41,8 @@ and 8/8 with SDK 795cd05671ebec509d8dd7f168f214b666e54e6f and the optional
 and SDK command-line self-tests. Check exact-head Actions and review the
 dependency pin before integration. No authority policy, service or default
 runtime change.
+
+
+## SDK-FORMULA-BINDING-01 · local integration candidate
+
+Separate candidate atop Harness #11 cc0e0d0. New ADE fixture rejects incorrectly declared snapshot fence against corrected SDK; original SDK falsely verified it. Release and Clang sanitizer suite 8/8 with candidate SDK, separate installed scheduler test passed. Workflow must pin corrected public SDK commit before pushing or CI cannot pass.
