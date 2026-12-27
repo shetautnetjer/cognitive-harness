@@ -1,3 +1,15 @@
+# Current status · 2026-12-27 UTC
+
+Owner: Aya (implementation); acceptance: Khamani. This is a dated source-and-CI snapshot, not a release or deployment.
+
+## Latest verified core promotion
+
+- [PR #16](https://github.com/shetautnetjer/cognitive-harness/pull/16) moved opt-in PTAH-37 component receipt scheduling into main at [`7a2165f128a3c156fd78a5716722d623b8027fda`](https://github.com/shetautnetjer/cognitive-harness/commit/7a2165f128a3c156fd78a5716722d623b8027fda) on December 25. At reconciliation, edge `c2863ea9a130984a7315d2655d2020367043ebab` was the same tree, one merge commit behind.
+- Exact-main hosted evidence: [Foundation](https://github.com/shetautnetjer/cognitive-harness/actions/runs/51758574093), [Receipt scheduler](https://github.com/shetautnetjer/cognitive-harness/actions/runs/51758574084), and [Verification adapter](https://github.com/shetautnetjer/cognitive-harness/actions/runs/51758574145) completed with **5/5 jobs successful**. Separate CI lanes remain pinned: baseline SDK `d5bd5b0a03f8bcbb63ddf85b06754bbb76991bb4`, receipt scheduling SDK `5fb95728f53358d13cb72366deb76ae79015569a` with optional receipt tests enabled, and verification adapter SDK `31c6a446ebdd2a759281f5dd4c42061ae9a5833a`. These are not interchangeable with each other or current SDK main.
+- The harness owns scheduling, budgets and authority checks. Explicit `ComponentSchedule` selects PTAH-36 using a component-capable SDK; legacy `ReceiptSchedule` remains PTAH-33. Hosts independently pin scope/epoch/root, own the pending queue, and reopen work after refusal. Missing input coverage is not cured by matching hashes; scheduling is never action authority.
+
+Next: maintain the existing CI lanes, exact-head independent review and authority boundaries. PR #8 (additional SDK revision and installed PTAH-25 checkpoint bridge) remains on its separate review path; green main CI does not close that work. No runtime/configuration or release change is established here. Older candidate-era entries below are historical evidence, not the current merge queue.
+
 # Current status · 2026-12-23 UTC
 
 Owner: Aya (implementation). Reviewer: Khamani.
