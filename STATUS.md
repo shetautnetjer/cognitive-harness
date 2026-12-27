@@ -1,5 +1,11 @@
 # Current status · 2026-12-27 UTC
 
+## Foundation status: change-aware records gate · 2026-12-27 UTC
+
+- Purpose: Replace presence-only checks with exact-PR change-aware records validation using the reviewed canonical SDK policy, separately pinned from every native compatibility SDK.
+- Evidence: SDK policy revision [945979ea](https://github.com/shetautnetjer/cognitive-sdk/commit/945979ea62515861883ba5fb7d825488b5bfa9bd) passed its seven hosted jobs; the harness candidate retains the existing continuity test, native pins and required jobs, and runs the independent Foundation fixtures. Exact harness candidate CI remains to be qualified.
+- Next action: Review the exact harness candidate diff and confirm all five hosted jobs, including the records gate, before promotion. The gate checks evidence freshness and record structure, not semantic correctness, execution authority or release qualification.
+
 Owner: Aya (implementation); acceptance: Khamani. This is a dated source-and-CI snapshot, not a release or deployment.
 
 ## Latest verified core promotion
